@@ -39,15 +39,15 @@ card-mounted slide drifting into focus as it warms.
 
 ## Download
 
-**[v0.1.0](https://github.com/stoatworks-labs/carousel/releases/tag/v0.1.0)** — prebuilt for macOS and Windows. Pick your platform:
+**[v0.1.1](https://github.com/stoatworks-labs/carousel/releases/tag/v0.1.1)** — prebuilt for macOS and Windows. Pick your platform:
 
 <details>
 <summary><b>macOS</b> — Universal (Apple Silicon + Intel)</summary>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| Universal (Apple Silicon + Intel) · .dmg disk image | [`carousel-0.1.0-macos-universal.dmg`](https://github.com/stoatworks-labs/carousel/releases/download/v0.1.0/carousel-0.1.0-macos-universal.dmg) | 252 KB |
-| Universal (Apple Silicon + Intel) · .zip archive | [`carousel-macos-universal.zip`](https://github.com/stoatworks-labs/carousel/releases/latest/download/carousel-macos-universal.zip) | 210 KB |
+| Universal (Apple Silicon + Intel) · .dmg disk image | [`carousel-0.1.1-macos-universal.dmg`](https://github.com/stoatworks-labs/carousel/releases/download/v0.1.1/carousel-0.1.1-macos-universal.dmg) | 262 KB |
+| Universal (Apple Silicon + Intel) · .zip archive | [`carousel-macos-universal.zip`](https://github.com/stoatworks-labs/carousel/releases/latest/download/carousel-macos-universal.zip) | 215 KB |
 
 </details>
 
@@ -56,8 +56,8 @@ card-mounted slide drifting into focus as it warms.
 
 | Build | Download | Size |
 | --- | --- | --- |
-| x64 · .exe installer | [`carousel-0.1.0-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/carousel/releases/download/v0.1.0/carousel-0.1.0-windows-x86_64-setup.exe) | 263 KB |
-| x64 · .zip archive | [`carousel-windows-x86_64.zip`](https://github.com/stoatworks-labs/carousel/releases/latest/download/carousel-windows-x86_64.zip) | 133 KB |
+| x64 · .exe installer | [`carousel-0.1.1-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/carousel/releases/download/v0.1.1/carousel-0.1.1-windows-x86_64-setup.exe) | 267 KB |
+| x64 · .zip archive | [`carousel-windows-x86_64.zip`](https://github.com/stoatworks-labs/carousel/releases/latest/download/carousel-windows-x86_64.zip) | 134 KB |
 
 </details>
 
