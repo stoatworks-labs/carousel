@@ -5,7 +5,7 @@
 > Arena 7.29.0 on a Mac and 7.27.1 on Windows**, over test stills only, where it registered as
 > a mixer, took its dissolve from the layer's fader and drew the lamps the harness predicts
 > to the code value. v0.1.1 has been loaded in Arena 7.29 on a Mac and its controls listed
-> over Arena's REST API; v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Opacity hidden; Curve, Mounts take values, over REST. It hasn't been through a show.
+> over Arena's REST API; v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Linear Light hidden at parameter 0; Curve, Mounts take values, over REST. It hasn't been through a show.
 > Everything else below is measured by an offline harness, `catest`, that drives the real plugin class in a headless
 > GL context with two inputs, at two rasters, on this Mac's GPU and again on Apple's software
 > renderer, and reads the light straight off the plugin's float output, against the harness's
@@ -199,7 +199,7 @@ and black slides and two of Resolume's demo clips, not on every clip.
 
 **v0.1.1, 5 December 2026, and early days.** v0.1.0 was loaded into Resolume Arena 7.29.0
 on a Mac and 7.27.1 on Windows, over test stills only (below); v0.1.1 has been loaded in
-Arena 7.29 on a Mac (below), and v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Opacity hidden; Curve, Mounts take values, over REST. It hasn't been through a
+Arena 7.29 on a Mac (below), and v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Linear Light hidden at parameter 0; Curve, Mounts take values, over REST. It hasn't been through a
 show, and nothing has been timed inside Resolume.
 `oxbow probe` reads the bundle as a host does (`SW Carousel` / `CA01` / **mixer**, inputs
 2..2, parameter 0 Linear Light, a standard parameter named Opacity), and `oxbow selftest`, an
@@ -240,7 +240,7 @@ port and no still mode.
 **v0.1.1 on a Mac** (Arena 7.29, 5 December 2026), over Arena's REST API: SW Carousel is
 listed as a blend mode with 14 controls, and Curve and Mounts take values written to them.
 Nothing else of v0.1.1 has been checked in Arena: the fixes above are proven by the harness
-(below), not watched in Resolume. v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Opacity hidden; Curve, Mounts take values, over REST.
+(below), not watched in Resolume. v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Linear Light hidden at parameter 0; Curve, Mounts take values, over REST.
 
 Everything else in this section is **v0.1.0**.
 

@@ -39,7 +39,7 @@ clips NoHopeJustFear_44 and IntoTheGlow_02.*
 > of its code are all caught. In **Resolume Arena 7.29.0 on a Mac** and **7.27.1 on Windows**
 > v0.1.0 registered as a mixer, took its dissolve from the layer's fader, and drew what the
 > harness draws to the code value. v0.1.1 has been loaded in Arena 7.29 on a Mac and its
-> controls listed; v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Opacity hidden; Curve, Mounts take values, over REST. All of that was over test stills: it
+> controls listed; v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Linear Light hidden at parameter 0; Curve, Mounts take values, over REST. All of that was over test stills: it
 > hasn't been through a slide show or a show yet. The lamp model, the shutter's timing and the
 > slide's warming time are assumptions (see [Known limits](#known-limits)). **Try it on a
 > spare layer first**, and shout if anything misbehaves.
@@ -346,7 +346,7 @@ card. On the M4 Max even the 4K worst case fits, so nothing is narrowed.
   on a Mac and in Arena 7.27.1 on Windows, the Windows one on Mesa's software renderer, not a
   graphics card's driver. v0.1.1 has been loaded in Arena 7.29 on a Mac and its controls
   listed; its fixes are proven by the offline harness, not watched in Resolume. v0.1.1 on
-  Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Opacity hidden; Curve, Mounts take values, over REST. Nobody has run a slide show, or a show, through it yet, or timed
+  Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Linear Light hidden at parameter 0; Curve, Mounts take values, over REST. Nobody has run a slide show, or a show, through it yet, or timed
   it inside Resolume.
 - **Soft edges, in Arena.** v0.1.0 in Arena darkened the layer below's half-transparent
   edges twice, which is what v0.1.1 fixes. The fix is checked by the harness, not yet

@@ -12,7 +12,7 @@ read back by `tools/wincheck.ps1`. v0.1.1 premultiplied inputs, a constructor th
 work, the host's GL state put back, a repeat guard and a blur governor (below, "Resolume's
 habits, fixed in v0.1.1"). In Arena 7.29 on this Mac, v0.1.1 was listed as a blend mode with
 14 controls, and Curve and Mounts took values written over REST; nothing more of v0.1.1 was
-checked in Arena. v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Opacity hidden; Curve, Mounts take values, over REST.
+checked in Arena. v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Linear Light hidden at parameter 0; Curve, Mounts take values, over REST.
 Everything below that says "measured" was measured by `catest` on this Mac (Apple M4 Max,
 macOS 26.4.1), on its GPU and on Apple's software renderer, unless it says Arena.
 
