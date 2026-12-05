@@ -20,10 +20,11 @@ answer). A clip never halved by 1 mm counts as above the range: the median
 is over every clip. `--native` repeats it at the clips' own 1280x720, for
 comparison.
 
-**Alpha** (`--alpha`): the two demo clips with transparency, as projector B
-resampled to 1920x1080 and blurred: the same frame with white painted under
-its transparent pixels renders the same bytes, and with some opaque pixels
-painted it does not.
+**Alpha** (`--alpha`): the two demo clips with transparency, premultiplied
+(ffmpeg decodes them straight; Resolume hands a mixer both inputs
+premultiplied), as projector B resampled to 1920x1080 and blurred: the same
+premultiplied rgb made opaque renders the same bytes -- the alpha is never
+applied again -- and with some opaque pixels painted it does not.
 
 `--check` compares the measured Pop with catest's declared default and fails
 if they differ.
@@ -54,7 +55,9 @@ STEPS = [round(0.05 * i, 2) for i in range(21)]
 
 
 def frame_of(clip, width, height, scale=True):
-    """The clip's middle frame as raw RGBA, top row first."""
+    """The clip's middle frame as raw RGBA, top row first, PREMULTIPLIED: ffmpeg
+    decodes straight alpha, and Resolume hands a mixer both inputs
+    premultiplied (rgb x a, rounded). An opaque clip is unchanged."""
     probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(clip)],
                            capture_output=True, text=True, stdin=subprocess.DEVNULL, check=True)
     middle = float(probe.stdout.strip()) / 2.0
@@ -63,7 +66,10 @@ def frame_of(clip, width, height, scale=True):
                              "-pix_fmt", "rgba", "-f", "rawvideo", "-"], capture_output=True, check=True)
     if len(result.stdout) != width * height * 4:
         raise RuntimeError(f"{clip.name}: {len(result.stdout)} bytes, not {width}x{height} RGBA")
-    return result.stdout
+    straight = numpy.frombuffer(result.stdout, dtype=numpy.uint8).reshape(-1, 4)
+    pixels = straight.copy()
+    pixels[:, :3] = numpy.rint(straight[:, :3].astype(numpy.float64) * straight[:, 3:4] / 255.0).astype(numpy.uint8)
+    return pixels.tobytes()
 
 
 def pipe(catest, scratch, dest, width, height, frames, settings, src=None, src_size=None, script=None):
@@ -160,27 +166,27 @@ def run_alpha(catest, scratch):
     print("Alpha: the demo clips with transparency, as B, resampled from 1280x720 and blurred")
     for clip in ALPHA_CLIPS:
         src = frame_of(clip, 1280, 720, scale=False)
-        pixels = numpy.frombuffer(src, dtype=numpy.uint8).reshape(-1, 4)
+        pixels = numpy.frombuffer(src, dtype=numpy.uint8).reshape(-1, 4)  # premultiplied (frame_of)
         clear = int((pixels[:, 3] == 0).sum())
         partial = int(((pixels[:, 3] > 0) & (pixels[:, 3] < 255)).sum())
-        white = pixels.copy()
-        white[white[:, 3] == 0, :3] = 255
+        opaque_rgb = pixels.copy()
+        opaque_rgb[:, 3] = 255
         # The control: 200 opaque pixels, spread out, painted white.
         painted = pixels.copy()
         opaque = numpy.flatnonzero(painted[:, 3] == 255)
         chosen = opaque[:: max(1, len(opaque) // 200)][:200]
         painted[chosen, :3] = 255
         n = len(chosen)
-        src, white, painted = pixels.tobytes(), white.tobytes(), painted.tobytes()
+        src, opaque_rgb, painted = pixels.tobytes(), opaque_rgb.tobytes(), painted.tobytes()
         renders = []
-        for variant in (src, white, painted):
+        for variant in (src, opaque_rgb, painted):
             frames = pipe(catest, scratch, black, width, height, OPEN + 1, ["Pop=1", "Lamp=Low"], src=variant, src_size="1280x720",
                           script=f"{PRESS} Change B 1\n{PRESS + 1} Change B 0\n")
             renders.append(frames[OPEN])
         same = renders[0] == renders[1]
         seen = renders[0] != renders[2]
         ok = ok and same and seen and clear > 0
-        print(f"  {clip.name:28s} {clear} transparent, {partial} partly transparent pixels: white under the transparent ones "
+        print(f"  {clip.name:28s} {clear} transparent, {partial} partly transparent pixels, premultiplied: made opaque "
               f"{'changes nothing' if same else 'CHANGES the picture'}; {n} opaque pixels painted {'do' if seen else 'do NOT'} show")
     return ok
 

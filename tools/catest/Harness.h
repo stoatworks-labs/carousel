@@ -525,12 +525,17 @@ struct MixRig
 	bool wallFollows    = false;///< feed the plugin a wall clock that keeps pace with the host's
 	int frame           = 0;
 	Rgb padding         = kSentinel;///< the inputs' hardware padding, opaque
+	/// The blur governor cuts the kernel on a renderer too slow for it, so
+	/// a picture would depend on the machine: off for every check and render
+	/// but --governor's own (and --glstate's, at a budget it never reaches).
+	bool governor = false;
 
 	bool Init( int outW, int outH, InputSpec a, InputSpec b, bool floatOutput = true, int fault = 0, const char* fragment = nullptr,
 	           bool floatA = false )
 	{
 		plugin.SetFaultForTest( fault );
 		plugin.SetFragmentShaderForTest( fragment );
+		plugin.SetGovernorForTest( governor );
 		FFGLViewportStruct viewport = {};
 		viewport.width              = static_cast< FFUInt32 >( outW );
 		viewport.height             = static_cast< FFUInt32 >( outH );
@@ -783,8 +788,9 @@ Image edgeCard( int width, int height, bool forB )
 }
 
 /// A picture with detail everywhere and some alpha: hue across, value down,
-/// a grid, a half-transparent band and a fully transparent window with
-/// garbage under it.
+/// a grid, a half-transparent band and a fully transparent window.
+/// PREMULTIPLIED, as Resolume hands a mixer both inputs: rgb is the colour
+/// times alpha, rounded, so rgb <= a, and the transparent window is 0.
 Image slideCard( int width, int height, bool forB, bool withAlpha = false )
 {
 	Image image( static_cast< size_t >( width ) * height * 4 );
@@ -803,12 +809,10 @@ Image slideCard( int width, int height, bool forB, bool withAlpha = false )
 				if( v > 0.62 && v < 0.8 )
 					a = 128;
 				if( u > 0.6 && u < 0.9 && v > 0.15 && v < 0.45 )
-				{
 					a = 0;
-					r = hashUnit( static_cast< uint32_t >( x * 7 + y * 131 ) );
-					g = 0.3;
-					b = 1.0 - r;
-				}
+				r *= a / 255.0;
+				g *= a / 255.0;
+				b *= a / 255.0;
 			}
 			put( image, width, x, y, { toByte( r ), toByte( g ), toByte( b ) }, a );
 		}

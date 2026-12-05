@@ -19,13 +19,17 @@
 #                 no warning in this repo's own code
 #   checks        the plugin's claims, each measured at TWO rasters (640x360
 #                 and 320x180) with negative controls built into the real
-#                 plugin
+#                 plugin; and the host's: the first constructor (--construct),
+#                 the GL state handed back (--glstate), repeat draws of one
+#                 instant (--repeats), the blur governor (--governor)
 #   software      the same checks on Apple's software renderer, what a
 #                 GPU-less runner gets: a check calibrated on this Mac's GPU
 #                 fails here first. Slow: most of verify's time.
 #   pipe          the filming mode: N frames in, N out, two inputs; a
 #                 standard parameter ramps and an option steps; bad cues
-#                 and bad --set values refused; a closed stdout is exit 1
+#                 and bad --set values refused; a closed stdout is exit 1;
+#                 every frame drawn three times (--repeat 3) is the run
+#                 drawn once, byte for byte
 #   bundle        plugMain exported, lipo (universal), the plist, an ad-hoc
 #                 signature on a copy, the version in two places
 #   oxbow         the name, id, TYPE and input count a host reads, parameter
@@ -38,7 +42,7 @@
 #                 and with --bare, exactly the controls that need a context
 #                 to come alive are dead
 #   clips         the demo clips: Pop's default is still what they measure,
-#                 and white under transparent pixels changes nothing
+#                 and the premultiplied clips made opaque change nothing
 #   bench         the render cost at 720p, 1080p and 4K, for the record. Not
 #                 pass/fail.
 #
@@ -183,7 +187,7 @@ step "checks (this Mac's GPU, 640x360 and 320x180)"
 # Every claim the README makes. Each GL check runs at both rasters itself and
 # carries its own negative controls; --names needs no GL. Each check's whole
 # output is kept in the logs folder, gpu-<check>.txt and software-<check>.txt.
-CHECKS="names mixer unchanged lamp colour dissolve cut change pop alpha linear resize rates clock mutation"
+CHECKS="names mixer unchanged lamp colour dissolve cut change pop alpha linear resize rates clock mutation construct glstate repeats governor"
 for check in $CHECKS; do
 	out=$( limit 1200 "$CATEST" --$check 2>&1 ); status=$?
 	printf '%s\n' "$out" > "$LOGS/gpu-$check.txt"
@@ -335,6 +339,19 @@ if [ "$status" -eq 2 ] && [ "$s2" -eq 2 ] && [ "$s3" -eq 0 ] && [ "$s4" -eq 2 ];
 else
 	fail "--set: no such option gave $status, a half number $s2, no such name $s4, a real option $s3"
 fi
+# Resolume draws each instant two or more times (preview, output, thumbnails)
+# at the same host time: every frame drawn three times must be the run drawn
+# once, byte for byte, through a slide change, a dissolve and a Take.
+printf '1 Change B 1\n2 Change B 0\n3 Opacity 1\n12 Opacity 0.2\n40 Take 1\n41 Take 0\n' > "$tmp/repeat.txt"
+frames 80 200 160 120 255 > "$tmp/warm80.rgba"
+status=0; s2=0
+"$CATEST" --pipe --size ${W}x${H} --input-b slide --script "$tmp/repeat.txt" < "$tmp/warm80.rgba" > "$tmp/once.rgba" 2>/dev/null || status=$?
+"$CATEST" --pipe --size ${W}x${H} --input-b slide --script "$tmp/repeat.txt" --repeat 3 < "$tmp/warm80.rgba" > "$tmp/thrice.rgba" 2>/dev/null || s2=$?
+if [ "$status" -eq 0 ] && [ "$s2" -eq 0 ] && [ "$( bytes_of "$tmp/once.rgba" )" -eq $(( FRAME * 80 )) ] && cmp -s "$tmp/once.rgba" "$tmp/thrice.rgba"; then
+	pass "80 frames each drawn three times (--repeat 3) are the run drawn once, byte for byte, through a change, a dissolve and a Take"
+else
+	fail "--repeat 3 against once: exits $status and $s2, or the bytes differ"
+fi
 # Read from a file, not a pipe: a writer killed by SIGPIPE would fail the
 # pipeline whatever catest did.
 frames 20 128 128 128 255 > "$tmp/grey20.rgba"
@@ -457,7 +474,7 @@ fi
 step "clips"
 #---------------------------------------------------------------------------
 # Resolume's own demo clips, through --pipe: Pop's default is still what the
-# spec's rule measures, and the alpha path ignores colour under transparency.
+# spec's rule measures, and premultiplied input's alpha is never applied again.
 out=$( python3 -I tools/clips.py --build "$BUILD" --pop --alpha --check 2>&1 ); status=$?
 printf '%s\n' "$out" > "$LOGS/clips.txt"
 if [ "$status" -eq 0 ]; then

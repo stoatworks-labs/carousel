@@ -22,12 +22,17 @@ namespace carousel
 */
 struct SavedGLState
 {
+	/// The texture units a pass here binds: 0-3 (both slides and both blurs).
+	static constexpr int kUnits = 4;
+
 	GLint viewport[ 4 ];
 	GLboolean blend;
 	GLint blendSrcRGB;
 	GLint blendDstRGB;
 	GLint blendSrcAlpha;
 	GLint blendDstAlpha;
+	GLint blendEquationRGB;
+	GLint blendEquationAlpha;
 	GLboolean programPointSize;
 	GLfloat clearColour[ 4 ];
 	GLboolean depthTest;
@@ -36,6 +41,15 @@ struct SavedGLState
 	GLint vertexArray;
 	GLint arrayBuffer;
 	GLint activeTexture;
+	GLint program;
+	GLint texture2D[ kUnits ];
+	GLint drawFramebuffer;
+	GLint readFramebuffer;
+	GLint renderbuffer;
+	GLint packAlignment;
+	GLint unpackAlignment;
+	GLint packRowLength;
+	GLint unpackRowLength;
 	GLboolean colourMask[ 4 ];
 
 	void Capture()
@@ -59,16 +73,34 @@ struct SavedGLState
 		glGetIntegerv( GL_BLEND_DST_RGB, &blendDstRGB );
 		glGetIntegerv( GL_BLEND_SRC_ALPHA, &blendSrcAlpha );
 		glGetIntegerv( GL_BLEND_DST_ALPHA, &blendDstAlpha );
+		glGetIntegerv( GL_BLEND_EQUATION_RGB, &blendEquationRGB );
+		glGetIntegerv( GL_BLEND_EQUATION_ALPHA, &blendEquationAlpha );
 		programPointSize = glIsEnabled( GL_PROGRAM_POINT_SIZE );
 		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &vertexArray );
 		glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &arrayBuffer );
 		glGetIntegerv( GL_ACTIVE_TEXTURE, &activeTexture );
+		glGetIntegerv( GL_CURRENT_PROGRAM, &program );
+		for( int unit = 0; unit < kUnits; ++unit )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &texture2D[ unit ] );
+		}
+		glActiveTexture( static_cast< GLenum >( activeTexture ) );
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer );
+		glGetIntegerv( GL_RENDERBUFFER_BINDING, &renderbuffer );
+		glGetIntegerv( GL_PACK_ALIGNMENT, &packAlignment );
+		glGetIntegerv( GL_UNPACK_ALIGNMENT, &unpackAlignment );
+		glGetIntegerv( GL_PACK_ROW_LENGTH, &packRowLength );
+		glGetIntegerv( GL_UNPACK_ROW_LENGTH, &unpackRowLength );
 		//Kept from haze, whose count pass turns colour writes off. carousel's
 		//passes never touch the mask; restoring it costs nothing.
 		glGetBooleanv( GL_COLOR_WRITEMASK, colourMask );
 	}
 
-	void Restore() const
+	/// `textures` false leaves units 0-3 as the passes left them: only the
+	/// LeaveBound negative control asks for that.
+	void Restore( bool textures = true ) const
 	{
 		glViewport( viewport[ 0 ], viewport[ 1 ], viewport[ 2 ], viewport[ 3 ] );
 		glClearColor( clearColour[ 0 ], clearColour[ 1 ], clearColour[ 2 ], clearColour[ 3 ] );
@@ -79,6 +111,7 @@ struct SavedGLState
 		if( scissorTest )
 			glEnable( GL_SCISSOR_TEST );
 		glBlendFuncSeparate( blendSrcRGB, blendDstRGB, blendSrcAlpha, blendDstAlpha );
+		glBlendEquationSeparate( static_cast< GLenum >( blendEquationRGB ), static_cast< GLenum >( blendEquationAlpha ) );
 		if( blend )
 			glEnable( GL_BLEND );
 		else
@@ -91,15 +124,34 @@ struct SavedGLState
 		//across plugin calls would otherwise find it gone.
 		glBindVertexArray( static_cast< GLuint >( vertexArray ) );
 		glBindBuffer( GL_ARRAY_BUFFER, static_cast< GLuint >( arrayBuffer ) );
+		glUseProgram( static_cast< GLuint >( program ) );
+		if( textures )
+			for( int unit = kUnits - 1; unit >= 0; --unit )
+			{
+				glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+				glBindTexture( GL_TEXTURE_2D, static_cast< GLuint >( texture2D[ unit ] ) );
+			}
 		glActiveTexture( static_cast< GLenum >( activeTexture ) );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast< GLuint >( drawFramebuffer ) );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast< GLuint >( readFramebuffer ) );
+		glBindRenderbuffer( GL_RENDERBUFFER, static_cast< GLuint >( renderbuffer ) );
+		glPixelStorei( GL_PACK_ALIGNMENT, packAlignment );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, unpackAlignment );
+		glPixelStorei( GL_PACK_ROW_LENGTH, packRowLength );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, unpackRowLength );
 		glColorMask( colourMask[ 0 ], colourMask[ 1 ], colourMask[ 2 ], colourMask[ 3 ] );
 	}
 };
 
 /// Capture on the way in, restore on the way out, whichever way out it is.
+/// Around ProcessOpenGL, and around InitGL and DeInitGL too: compiling the
+/// shaders and building the quad through ffglex leave the vertex array and
+/// the array buffer at 0, the host's gone (wetplate, toner and fax leaked
+/// exactly that from InitGL).
 struct ScopedGLState
 {
 	SavedGLState saved;
+	bool restoreTextures = true;///< false only for the LeaveBound fault
 
 	ScopedGLState()
 	{
@@ -107,10 +159,11 @@ struct ScopedGLState
 		glDisable( GL_DEPTH_TEST );
 		glDisable( GL_CULL_FACE );
 		glDisable( GL_SCISSOR_TEST );
+		glDisable( GL_BLEND );
 	}
 	~ScopedGLState()
 	{
-		saved.Restore();
+		saved.Restore( restoreTextures );
 	}
 
 	ScopedGLState( const ScopedGLState& ) = delete;

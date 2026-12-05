@@ -21,6 +21,17 @@
       here there is not even an epoch, so settling the unit cannot jump the
       clock.
 
+    - **Resolume draws each instant two or more times** (preview, output,
+      thumbnails) with SetTime repeating the same time. Such a draw is a
+      REPEAT (the fleet's guard: the host's clock moved by less than
+      kRepeatSeconds, and not backwards, at most kMaxRepeats in a row): its
+      Tick is 0 and it moves neither the host reading nor the wall clock's,
+      so the next real frame's step spans the whole interval. With the unit
+      settled a repeat was already 0; while it is still being voted on, the
+      wall clock's delta used to step every repeat, so the preview and the
+      output of one instant drew different lamps. More than kMaxRepeats in a
+      row is a stopped clock: that call counts, and the run starts again.
+
     Tick() is called once per ProcessOpenGL, after the host's SetTime.
 */
 namespace carousel
@@ -61,6 +72,10 @@ public:
 		return scale_;
 	}
 
+	/// The fleet's repeat guard (host fact 1).
+	static constexpr double kRepeatSeconds = 0.0005;
+	static constexpr int kMaxRepeats       = 8;
+
 private:
 	double wallNow() const;
 
@@ -72,6 +87,7 @@ private:
 	bool floatReadings_  = false;
 	int secondsVotes_    = 0;
 	int millisVotes_     = 0;
+	int repeatRun_       = 0;
 };
 
 } // namespace carousel

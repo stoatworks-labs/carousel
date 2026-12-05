@@ -14,10 +14,12 @@
        encode( clamp( gain_A t_A + gain_B t_B ) ), alpha 1.
 
     **A slide's transmittance** is its texel composited over black and then
-    decoded: t = decode( rgb x a ) (rgb x a with Linear Light off). It is
-    premultiplied before anything weights it -- the bilinear resampling, which
-    is four texelFetches weighted by hand, and both halves of the blur -- so a
-    transparent texel's colour can never bleed (the NoPremultiply fault).
+    decoded: t = decode( rgb ) (rgb with Linear Light off). The host hands a
+    mixer both inputs PREMULTIPLIED (Resolume Arena 7.29, measured on Dest on
+    a Mac and on Windows), so rgb already is the picture over black and alpha
+    is never applied again (the StraightAlpha fault squares it, as 0.1.0
+    did). The bilinear resampling, four texelFetches weighted by hand, and
+    both halves of the blur all weight that premultiplied light.
 
     Every position is `floor( gl_FragCoord.xy )`, an integer; every input is
     read with texelFetch at integer coordinates clamped to its USED size, so

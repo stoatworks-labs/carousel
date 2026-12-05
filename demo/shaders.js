@@ -19,7 +19,7 @@ void main()
 // kCommon, source/Shaders.cpp
 export const COMMON = `
 //The harness's negative controls (Model.h's Fault). 0 in the shipped plugin.
-const int kFaultNoPremultiply = 8192;
+const int kFaultStraightAlpha = 8192;
 const int kFaultGammaMix      = 32768;
 const int kFaultSizeSwap      = 131072;
 
@@ -37,18 +37,26 @@ vec3 encode( vec3 x )
 	return mix( x * 12.92, 1.055 * pow( x, vec3( 1.0 / 2.4 ) ) - 0.055, greaterThan( x, vec3( 0.0031308 ) ) );
 }
 
-//One texel: rgb its transmittance, composited over black and decoded --
-//premultiplied -- and a its alpha. At a texel position clamped to the
-//slide's USED size: the padding is never read.
+//A texel as film: the host hands both inputs PREMULTIPLIED (Resolume, for
+//an FFGL mixer's Dest and Src), so its rgb is already the picture composited
+//over black. Its alpha is never applied again: that would square it on every
+//soft edge (the StraightAlpha fault, which is what 0.1.0 shipped).
+vec3 asFilm( vec4 t )
+{
+	return ( Fault & kFaultStraightAlpha ) != 0 ? t.rgb * t.a : t.rgb;
+}
+
+//One texel: rgb its transmittance, the film decoded, and a its alpha. At a
+//texel position clamped to the slide's USED size: the padding is never read.
 vec4 texelOf( sampler2D slide, ivec2 size, ivec2 at )
 {
 	vec4 t = texelFetch( slide, clamp( at, ivec2( 0 ), size - ivec2( 1 ) ), 0 );
-	vec3 c = ( Fault & kFaultNoPremultiply ) != 0 ? t.rgb : t.rgb * t.a;
+	vec3 c = asFilm( t );
 	return vec4( Linear != 0 ? decode( c ) : c, t.a );
 }
 
 //The slide at an output pixel: fetched when it is the output's size, else
-//bilinear by hand over four premultiplied texels (the slide fills the frame).
+//bilinear by hand over four texels' decoded film (the slide fills the frame).
 vec4 slideAt( sampler2D slide, ivec2 size, ivec2 pixel )
 {
 	if( size == OutSize )
@@ -63,18 +71,13 @@ vec4 slideAt( sampler2D slide, ivec2 size, ivec2 pixel )
 	vec4 d  = texelOf( slide, size, i + ivec2( 1, 1 ) );
 	return mix( mix( a, b, f.x ), mix( c, d, f.x ), f.y );
 }
-
-//A weighted sum of texelOf()s, as the transmittance. Premultiplied, it is
-//its rgb; the fault's straight sum is multiplied by its alpha afterwards.
-vec3 resolve( vec4 v )
-{
-	return ( Fault & kFaultNoPremultiply ) != 0 ? v.rgb * v.a : v.rgb;
-}
 `;
 
 // kBlurFragment, source/Shaders.cpp
 export const BLUR_FRAGMENT = `
 uniform sampler2D Slide;
+uniform sampler2D Film;    //the film draw's output: slideAt() at every output pixel
+uniform int FromFilm;      //0: the film draw, from the slide; 1: the blur, from Film
 uniform ivec2 SlideSize;   //its used size
 uniform int Radius;        //taps each side
 uniform float Weight[ 49 ];//normalised, by |offset|
@@ -91,7 +94,8 @@ void main()
 		//Beyond the frame is the mount: opaque, black.
 		if( x < 0 || x >= OutSize.x )
 			continue;
-		sum += Weight[ abs( k ) ] * slideAt( Slide, SlideSize, ivec2( x, p.y ) );
+		vec4 t = FromFilm != 0 ? texelFetch( Film, ivec2( x, p.y ), 0 ) : slideAt( Slide, SlideSize, ivec2( x, p.y ) );
+		sum += Weight[ abs( k ) ] * t;
 	}
 	Blurred = sum;
 }
@@ -156,20 +160,20 @@ void main()
 	//over black, to the bit -- a branch and a fetch.
 	if( ExactB != 0 )
 	{
-		vec4 t = texelFetch( SlideB, p, 0 );
-		Colour = vec4( t.rgb * t.a, 1.0 );
+		vec4 tB = texelFetch( SlideB, p, 0 );
+		Colour  = vec4( asFilm( tB ), 1.0 );
 		return;
 	}
 	if( ExactA != 0 )
 	{
-		vec4 t = texelFetch( SlideA, p, 0 );
-		Colour = vec4( t.rgb * t.a, 1.0 );
+		vec4 tA = texelFetch( SlideA, p, 0 );
+		Colour  = vec4( asFilm( tA ), 1.0 );
 		return;
 	}
 
 	ivec2 sizeB = ( Fault & kFaultSizeSwap ) != 0 ? SizeA : SizeB;
-	vec3 a      = resolve( BlurredA != 0 ? verticalA( p ) : slideAt( SlideA, SizeA, p ) );
-	vec3 b      = resolve( BlurredB != 0 ? verticalB( p ) : slideAt( SlideB, sizeB, p ) );
+	vec3 a      = ( BlurredA != 0 ? verticalA( p ) : slideAt( SlideA, SizeA, p ) ).rgb;
+	vec3 b      = ( BlurredB != 0 ? verticalB( p ) : slideAt( SlideB, sizeB, p ) ).rgb;
 
 	//The screen: the two projectors' light, added, in linear light.
 	bool gammaMix = Linear != 0 && ( Fault & kFaultGammaMix ) != 0;

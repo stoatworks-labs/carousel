@@ -78,7 +78,7 @@ enum Fault : int
 	kFaultShutterLong    = 1 << 10,///< the cycle timed in 60 frames, not 1 s -- --change
 	kFaultPopNoReset     = 1 << 11,///< the slide's heat kept across a change -- --pop
 	kFaultPopTau         = 1 << 12,///< the drift's time constant 1 s -- --pop
-	kFaultNoPremultiply  = 1 << 13,///< shader: resampling and blur on straight colour -- --alpha
+	kFaultStraightAlpha  = 1 << 13,///< shader: inputs taken as straight, alpha applied again (0.1.0) -- --alpha, --unchanged
 	kFaultResizeResets   = 1 << 14,///< a resize restarts the projectors at rest -- --resize
 	kFaultGammaMix       = 1 << 15,///< shader: Linear Light's sum on code values -- --linear
 	kFaultLeaveBound     = 1 << 16,///< a texture left bound -- --mixer
@@ -120,7 +120,16 @@ struct Instant
 class Model
 {
 public:
-	Model();
+	/// Takes microseconds: nothing is computed here (fact 5 of the fleet's
+	/// host facts: Arena deletes the SDK's prototype mid-instantiateGL if a
+	/// constructor is slow, and the first one in a process counts).
+	Model() = default;
+
+	/// The slow one-time work: the lamp's wire, the full-voltage
+	/// temperatures and, the first time in the process, the steady light
+	/// table (about 4000 bisections and Planck sums, tens of ms). Idempotent.
+	/// The plugin calls it from InitGL; Start() calls it too, as a backstop.
+	void Prepare();
 
 	void SetFault( int mask )
 	{
@@ -157,10 +166,7 @@ public:
 	double DriveForLight( double light ) const;
 
 	/// The dark lamp's floor, u.
-	double PreheatDrive() const
-	{
-		return preheatU;
-	}
+	double PreheatDrive() const;
 
 private:
 	double driveFor( int projector, double position ) const;
@@ -168,6 +174,7 @@ private:
 	double fullFourth() const;
 	void derivatives( const double y[ 4 ], double tau, double out[ 4 ] ) const;
 
+	bool prepared = false;
 	lamp::Wire wire;
 	double preheatU = 0.0;
 	double fullKelvin[ 2 ] = { lamp::kRatedKelvin, lamp::kRatedKelvin };

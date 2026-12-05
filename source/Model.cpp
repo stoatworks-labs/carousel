@@ -79,12 +79,20 @@ double snap( double g )
 }
 } // namespace
 
-Model::Model()
+void Model::Prepare()
 {
-	wire              = lamp::MakeWire();
-	preheatU          = lightTable().u.front();
-	fullKelvin[ 0 ]   = lamp::SteadyKelvin( 1.0, 0 );
-	fullKelvin[ 1 ]   = lamp::SteadyKelvin( lamp::kLowFraction * lamp::kLowFraction, 0 );
+	if( prepared )
+		return;
+	wire            = lamp::MakeWire();
+	preheatU        = lightTable().u.front();
+	fullKelvin[ 0 ] = lamp::SteadyKelvin( 1.0, 0 );
+	fullKelvin[ 1 ] = lamp::SteadyKelvin( lamp::kLowFraction * lamp::kLowFraction, 0 );
+	prepared        = true;
+}
+
+double Model::PreheatDrive() const
+{
+	return lightTable().u.front();
 }
 
 double Model::DriveForLight( double light ) const
@@ -122,6 +130,7 @@ double Model::shutterAt( int projector, double a ) const
 
 void Model::Start( const Asked& asked, bool takeLatched )
 {
+	Prepare();
 	applied  = asked;
 	take     = takeLatched;
 	target   = take ? 1.0 - applied.fader : applied.fader;

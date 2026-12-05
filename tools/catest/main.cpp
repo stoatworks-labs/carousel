@@ -17,12 +17,16 @@
         catest --cut                 Time 0: the cut frame unchanged, then the filaments' lag
         catest --change              the shutter's cycle, frame by frame
         catest --pop                 the blur measured from an edge; tau fitted from the picture
-        catest --alpha               transparent is black film; premultiplied before any blur
+        catest --alpha               inputs are premultiplied: alpha is never applied again
         catest --linear              Linear Light adds light; off adds code values
         catest --resize              a resize keeps the lamps, the dissolve and the drift
         catest --rates               24, 59.94, 60 and 144 fps agree with continuous time
         catest --clock               any host clock origin, ms or s; the unit vote
         catest --mutation            one character of the shipped GLSL fails a check
+        catest --construct           the first constructor: under 1 ms, no disk, no thread
+        catest --glstate             InitGL, every frame and DeInitGL leave the host's GL state
+        catest --repeats             an instant drawn three times draws the same; nothing advances
+        catest --governor            a blurred frame over its GPU budget cuts the kernel, and recovers
         catest --bench               ms/frame at 720p, 1080p and 4K
         catest --pipe                raw frames in, raw frames out (two inputs)
 
@@ -43,6 +47,8 @@
 #include "Reference.h"
 
 #include <limits>
+#include <mach/mach.h>
+#include <sys/stat.h>
 
 namespace
 {
@@ -557,8 +563,8 @@ void resampleCheck( int W, int H, int fault )
 				x                = std::clamp( x, 0, w - 1 );
 				y                = std::clamp( y, 0, h - 1 );
 				const size_t i   = at4( w, x, y );
-				const double rgb = slide[ i + static_cast< size_t >( c ) ] / 255.0 * ( slide[ i + 3 ] / 255.0 );
-				return srgbToLinear( rgb );
+				//Premultiplied: the texel's rgb is its film over black.
+				return srgbToLinear( slide[ i + static_cast< size_t >( c ) ] / 255.0 );
 			};
 			double worst = 0.0;
 			for( int y = 0; y < H; ++y )
@@ -575,7 +581,7 @@ void resampleCheck( int W, int H, int fault )
 						const double lo  = std::min( std::min( t00, t10 ), std::min( t01, t11 ) );
 						//The output's bound, the position's (the spread of the
 						//four texels times its error, each axis), and the
-						//harness's double against the GPU's float rgb x a.
+						//harness's double against the GPU's float.
 						const double dv  = 2.0 * ( hi - lo ) * dq + 3.0 * kFloatUlp * hi * 2.4;
 						const double tol = 3.0 * ( outputBound( v, 0, true ) + encodeSlope( std::max( v, 1e-12 ) ) * dv );
 						const double got = out[ at4( W, x, y ) + static_cast< size_t >( c ) ];
@@ -617,10 +623,10 @@ int runMixer()
 
 //---------------------------------------------------------------------------
 // --unchanged: at rest, one projector alone at rated is its slide over black,
-// byte for byte and float for float. "Float for float" is against THIS
-// rasteriser's own unorm8 decode (unormDecode): the plugin multiplies what
-// its fetch returns by the alpha and nothing else, and the fetch is the
-// rasteriser's. Apple's GPU decodes c/255 correctly rounded; its software
+// byte for byte and float for float. The slide is premultiplied, so that is
+// its rgb, whatever its alpha. "Float for float" is against THIS
+// rasteriser's own unorm8 decode (unormDecode): the plugin writes what its
+// fetch returns and nothing else, and the fetch is the rasteriser's. Apple's GPU decodes c/255 correctly rounded; its software
 // renderer is 1 ulp off for some values, and that is printed, not hidden.
 //---------------------------------------------------------------------------
 void unchangedCheck( int W, int H, int fault )
@@ -667,11 +673,10 @@ void unchangedCheck( int W, int H, int fault )
 					const ImageF out = rig.PixelsF();
 					for( size_t i = 0; i < out.size(); i += 4 )
 					{
-						//rgb x a in float, as the shader forms it from its fetch.
-						const float af = decode[ slide[ i + 3 ] ];
+						//rgb, premultiplied, as the shader fetches it.
 						for( int c = 0; c < 3; ++c )
 						{
-							const float v = decode[ slide[ i + static_cast< size_t >( c ) ] ] * af;
+							const float v = decode[ slide[ i + static_cast< size_t >( c ) ] ];
 							differ += std::memcmp( &out[ i + static_cast< size_t >( c ) ], &v, sizeof( float ) ) != 0;
 						}
 						differ += out[ i + 3 ] != 1.0f;
@@ -682,24 +687,21 @@ void unchangedCheck( int W, int H, int fault )
 					const Image out = rig.Pixels();
 					for( size_t i = 0; i < out.size(); i += 4 )
 					{
-						const float af = static_cast< float >( slide[ i + 3 ] ) / 255.0f;
 						for( int c = 0; c < 3; ++c )
-						{
-							const float v = ( static_cast< float >( slide[ i + static_cast< size_t >( c ) ] ) / 255.0f ) * af;
-							differ += out[ i + static_cast< size_t >( c ) ] != static_cast< unsigned char >( std::lround( v * 255.0f ) );
-						}
+							differ += out[ i + static_cast< size_t >( c ) ] != slide[ i + static_cast< size_t >( c ) ];
 						differ += out[ i + 3 ] != 255;
 					}
 				}
 				Check( differ == 0, std::string( which ? "B" : "A" ) + " alone at rest, " + ( alpha ? "with alpha" : "opaque" ) + ", "
-				                        + ( floatOut ? "float" : "8-bit" ) + fmt( " target: %.0f values differ from rgb x a over black, alpha 1", differ ) );
+				                        + ( floatOut ? "float" : "8-bit" ) + fmt( " target: %.0f values differ from its premultiplied rgb, alpha 1", differ ) );
 			}
 }
 
 int runUnchanged()
 {
 	std::printf( "at rest, a projector alone at rated is its slide over black, to the bit\n" );
-	atBothRasters( []( int w, int h, int f ) { unchangedCheck( w, h, f ); }, { { kFaultNoWhiteBalance, "raw Planck sRGB, not white-balanced" } } );
+	atBothRasters( []( int w, int h, int f ) { unchangedCheck( w, h, f ); },
+	               { { kFaultNoWhiteBalance, "raw Planck sRGB, not white-balanced" }, { kFaultStraightAlpha, "inputs taken as straight alpha (0.1.0)" } } );
 	return failures == 0 ? 0 : 1;
 }
 
@@ -1404,21 +1406,30 @@ int runPop()
 }
 
 //---------------------------------------------------------------------------
-// --alpha: a transparent pixel is opaque black film, whatever is under it,
-// through resampling and blur alike; a half-transparent one is decode( rgb a ).
+// --alpha: Resolume hands a mixer both inputs PREMULTIPLIED (measured on Dest
+// in Arena 7.29 on a Mac and on Windows, AGENTS.md), so a texel's rgb is
+// already its picture over black and the alpha must never be applied again:
+// the same rgb with any alpha renders the same bytes, through resampling and
+// blur alike, and a half-transparent pixel is encode( gain x decode( rgb ) ).
+// 0.1.0 took its inputs as straight alpha and squared it (the StraightAlpha
+// fault).
 //---------------------------------------------------------------------------
-Image paintUnderTransparent( const Image& in, int width, Rgb c, int extraOpaque )
+/// The same premultiplied rgb, every pixel opaque: rgb <= a stays true.
+Image opaqueOf( const Image& in )
+{
+	Image out = in;
+	for( size_t i = 0; i < out.size(); i += 4 )
+		out[ i + 3 ] = 255;
+	return out;
+}
+
+/// `count` opaque pixels, spread out, painted white: what the check must see.
+Image paintOpaque( const Image& in, int width, int count )
 {
 	Image out  = in;
 	int opaque = 0;
-	for( size_t i = 0; i < out.size(); i += 4 )
-		if( out[ i + 3 ] == 0 )
-		{
-			out[ i ]     = c.r;
-			out[ i + 1 ] = c.g;
-			out[ i + 2 ] = c.b;
-		}
-		else if( opaque < extraOpaque && out[ i + 3 ] == 255 && ( ( i / 4 ) % static_cast< size_t >( width ) ) % 7 == 3 )
+	for( size_t i = 0; i < out.size() && opaque < count; i += 4 )
+		if( out[ i + 3 ] == 255 && ( ( i / 4 ) % static_cast< size_t >( width ) ) % 7 == 3 )
 		{
 			out[ i ] = out[ i + 1 ] = out[ i + 2 ] = 255;
 			++opaque;
@@ -1450,9 +1461,9 @@ void alphaCheck( int W, int H, int fault )
 				rig.startSeconds = kStart;
 				Image card       = slideCard( cs.w, cs.h, which == 1, true );
 				if( variant == 1 )
-					card = paintUnderTransparent( card, cs.w, kWhite, 0 );
+					card = opaqueOf( card );
 				if( variant == 2 )
-					card = paintUnderTransparent( card, cs.w, kWhite, 200 );
+					card = paintOpaque( card, cs.w, 200 );
 				const Image dark = slideCard( W, H, which == 0, true );
 				rig.UploadA( which == 0 ? card : dark );
 				rig.UploadB( which == 1 ? card : dark );
@@ -1478,21 +1489,28 @@ void alphaCheck( int W, int H, int fault )
 			}
 			const std::string what = std::string( which ? "B " : "A " ) + cs.what + ": ";
 			Check( differingBytes( outs[ 0 ], outs[ 1 ] ) == 0 && ( !cs.blurred || wasBlurred ),
-			       what + fmt( "white painted under every transparent pixel changes %.0f bytes", differingBytes( outs[ 0 ], outs[ 1 ] ) ) );
+			       what + fmt( "the same premultiplied rgb made opaque changes %.0f bytes", differingBytes( outs[ 0 ], outs[ 1 ] ) ) );
 			Check( differingBytes( outs[ 0 ], outs[ 2 ] ) > 0,
 			       what + fmt( "200 opaque pixels painted white change %.0f (the check can see)", differingBytes( outs[ 0 ], outs[ 2 ] ) ) );
 		}
 
-	//A half-transparent pixel: encode( gain x decode( rgb x a ) ), at Low.
+	//A half-transparent pixel, premultiplied: encode( gain x decode( rgb ) ),
+	//at Low, where rgb is the colour x 128 / 255, rounded.
 	MixRig rig;
 	if( !rig.Init( W, H, true, fault ) )
 		return;
 	rig.startSeconds = kStart;
 	Image b = splitCard( W, H, true );
+	auto premul = []( unsigned char v ) { return static_cast< unsigned char >( std::lround( v * 128.0 / 255.0 ) ); };
 	for( int y = 0; y < H / 2; ++y )
 		for( int x = 0; x < W; ++x )
 			if( bandOf( x, W ) == 1 )
-				b[ at4( W, x, y ) + 3 ] = 128;
+			{
+				const size_t i = at4( W, x, y );
+				for( int c = 0; c < 3; ++c )
+					b[ i + static_cast< size_t >( c ) ] = premul( b[ i + static_cast< size_t >( c ) ] );
+				b[ i + 3 ] = 128;
+			}
 	rig.UploadA( splitCard( W, H, false ) );
 	rig.UploadB( b );
 	rig.Set( "Lamp", 1.0f );
@@ -1508,7 +1526,7 @@ void alphaCheck( int W, int H, int fault )
 		const double slide    = srgbToLinear( v / 255.0 );
 		const double oOpaque  = out[ at4( W, x, 3 * H / 4 ) + static_cast< size_t >( c ) ];
 		const double gain     = srgbToLinear( oOpaque ) / slide;
-		const double tau      = srgbToLinear( ( v / 255.0 ) * ( 128.0 / 255.0 ) );
+		const double tau      = srgbToLinear( premul( v ) / 255.0 );
 		const double y        = gain * tau;
 		const double expect   = linearToSrgb( y );
 		const double got      = out[ at4( W, x, H / 4 ) + static_cast< size_t >( c ) ];
@@ -1521,13 +1539,13 @@ void alphaCheck( int W, int H, int fault )
 			worstTol = tol;
 		worst = worse( worst, r );
 	}
-	Check( worst <= 1.0, fmt( "a pixel at alpha 128 is encode( gain x decode( rgb x a ) ): worst %.3f of the tolerance (%.2g)", worst, worstTol ) );
+	Check( worst <= 1.0, fmt( "a premultiplied pixel at alpha 128 is encode( gain x decode( rgb ) ): worst %.3f of the tolerance (%.2g)", worst, worstTol ) );
 }
 
 int runAlpha()
 {
-	std::printf( "alpha: a transparent pixel is opaque black film; premultiplied before resampling or blur\n" );
-	atBothRasters( []( int w, int h, int f ) { alphaCheck( w, h, f ); }, { { kFaultNoPremultiply, "resampling and blur on straight colour" } } );
+	std::printf( "alpha: inputs are premultiplied; the alpha is never applied again, through resampling and blur alike\n" );
+	atBothRasters( []( int w, int h, int f ) { alphaCheck( w, h, f ); }, { { kFaultStraightAlpha, "inputs taken as straight alpha (0.1.0)" } } );
 	return failures == 0 ? 0 : 1;
 }
 
@@ -1785,6 +1803,552 @@ int runClock()
 {
 	std::printf( "the host's clock: any origin, ms or s\n" );
 	atBothRasters( []( int w, int h, int f ) { clockCheck( w, h, f ); }, { { kFaultFloatClock, "the host's readings held in floats" } } );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --construct: the FIRST constructor in the process takes under a
+// millisecond, touches no disk and starts no thread (host fact 5: Arena 7.29
+// deletes the SDK's prototype mid-instantiateGL when a constructor is slow,
+// and a per-process cache still makes the first one slow). The log folder is
+// made by the first InitGL, with mkdir(2) one component at a time, through a
+// path with a quote and a space in it (a shell's mkdir -p broke on one).
+// Run before anything else in the process constructs a Carousel.
+//---------------------------------------------------------------------------
+int threadCount()
+{
+	thread_act_array_t list = nullptr;
+	mach_msg_type_number_t count = 0;
+	if( task_threads( mach_task_self(), &list, &count ) != KERN_SUCCESS )
+		return -1;
+	for( mach_msg_type_number_t i = 0; i < count; ++i )
+		mach_port_deallocate( mach_task_self(), list[ i ] );
+	vm_deallocate( mach_task_self(), reinterpret_cast< vm_address_t >( list ), count * sizeof( thread_act_t ) );
+	return static_cast< int >( count );
+}
+
+bool isDirectory( const std::string& path )
+{
+	struct stat s {};
+	return stat( path.c_str(), &s ) == 0 && S_ISDIR( s.st_mode );
+}
+
+int runConstruct()
+{
+	std::printf( "construction: the first constructor in the process, then the first InitGL\n" );
+	const char* tmp = std::getenv( "TMPDIR" );
+	std::string base = std::string( tmp && *tmp ? tmp : "/tmp" ) + "/caconstruct.XXXXXX";
+	std::vector< char > templ( base.begin(), base.end() );
+	templ.push_back( '\0' );
+	if( mkdtemp( templ.data() ) == nullptr )
+	{
+		Check( false, "a scratch folder for the log" );
+		return 1;
+	}
+	const std::string root   = templ.data();
+	const std::string logDir = root + "/Allan's logs/carousel";
+	setenv( "CAROUSEL_LOG_DIR", logDir.c_str(), 1 );
+
+	const int threadsBefore = threadCount();
+	const auto t0           = std::chrono::steady_clock::now();
+	Carousel* first         = new Carousel();
+	const auto t1           = std::chrono::steady_clock::now();
+	const int threadsAfter  = threadCount();
+	Carousel* second        = new Carousel();
+	const auto t2           = std::chrono::steady_clock::now();
+	const double ms1 = std::chrono::duration< double, std::milli >( t1 - t0 ).count();
+	const double ms2 = std::chrono::duration< double, std::milli >( t2 - t1 ).count();
+	Check( ms1 < 1.0, fmt( "the first constructor in the process takes %.3f ms (under 1 ms)", ms1 ) );
+	Check( ms2 < 1.0, fmt( "the second takes %.3f ms", ms2 ) );
+	Check( !isDirectory( root + "/Allan's logs" ), "the constructors touch no disk: the log folder is not made" );
+	Check( threadsBefore > 0 && threadsAfter == threadsBefore, fmt( "no thread started: %.0f threads before, %.0f after", threadsBefore, threadsAfter ) );
+
+	CGLContextObj context = createContext();
+	if( context == nullptr )
+	{
+		Check( false, "an OpenGL context for InitGL" );
+		return 1;
+	}
+	FFGLViewportStruct viewport = {};
+	viewport.width              = 64;
+	viewport.height             = 36;
+	const auto t3               = std::chrono::steady_clock::now();
+	const bool ok               = first->InitGL( &viewport ) == FF_SUCCESS;
+	const auto t4               = std::chrono::steady_clock::now();
+	Check( ok && isDirectory( logDir ), fmt( "the first InitGL (%.1f ms, the light table included) makes the log folder, two levels, through a quote and a space",
+	                                         std::chrono::duration< double, std::milli >( t4 - t3 ).count() ) );
+	first->DeInitGL();
+	delete second;
+	delete first;
+	CGLSetCurrentContext( nullptr );
+	CGLDestroyContext( context );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --glstate: a host with its own state everywhere -- a vertex array and an
+// array buffer bound, a program in use, a texture on each of units 0-4 and
+// unit 2 active, different draw and read framebuffers, a renderbuffer, odd
+// pack/unpack alignments and row lengths, blending on with its own functions
+// and equation, a scissor, a clear colour -- finds every bit of it as it was
+// after InitGL, after each frame (both blurs running) and after DeInitGL
+// (host fact 4). The frames must also be the bytes a clean host gets.
+//---------------------------------------------------------------------------
+struct HostGL
+{
+	GLuint vao = 0, buffer = 0, program = 0, readFbo = 0, renderbuffer = 0;
+	GLuint textures[ 5 ] = {};
+
+	void Make()
+	{
+		glGenVertexArrays( 1, &vao );
+		glGenBuffers( 1, &buffer );
+		glBindBuffer( GL_ARRAY_BUFFER, buffer );
+		glBufferData( GL_ARRAY_BUFFER, 64, nullptr, GL_STATIC_DRAW );
+		glBindBuffer( GL_ARRAY_BUFFER, 0 );
+		const char* vs = "#version 410 core\nvoid main() { gl_Position = vec4( 0.0 ); }\n";
+		const char* fs = "#version 410 core\nout vec4 o;\nvoid main() { o = vec4( 1.0 ); }\n";
+		const GLuint v = glCreateShader( GL_VERTEX_SHADER ), f = glCreateShader( GL_FRAGMENT_SHADER );
+		glShaderSource( v, 1, &vs, nullptr );
+		glShaderSource( f, 1, &fs, nullptr );
+		glCompileShader( v );
+		glCompileShader( f );
+		program = glCreateProgram();
+		glAttachShader( program, v );
+		glAttachShader( program, f );
+		glLinkProgram( program );
+		glDeleteShader( v );
+		glDeleteShader( f );
+		const Image px = flatField( 4, 4, { 10, 20, 30 } );
+		for( GLuint& tex : textures )
+			tex = makeTexture( 4, 4, false, px.data() );
+		glGenRenderbuffers( 1, &renderbuffer );
+		glBindRenderbuffer( GL_RENDERBUFFER, renderbuffer );
+		glRenderbufferStorage( GL_RENDERBUFFER, GL_RGBA8, 4, 4 );
+		glBindRenderbuffer( GL_RENDERBUFFER, 0 );
+		glGenFramebuffers( 1, &readFbo );
+		glBindFramebuffer( GL_FRAMEBUFFER, readFbo );
+		glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer );
+		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+	}
+
+	/// The host's state, everywhere a pass here could touch it.
+	void Dirty( GLuint drawFbo, int vx, int vy, int vw, int vh )
+	{
+		glBindVertexArray( vao );
+		glBindBuffer( GL_ARRAY_BUFFER, buffer );
+		glUseProgram( program );
+		for( int u = 0; u < 5; ++u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			glBindTexture( GL_TEXTURE_2D, textures[ u ] );
+		}
+		glActiveTexture( GL_TEXTURE2 );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, drawFbo );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, readFbo );
+		glBindRenderbuffer( GL_RENDERBUFFER, renderbuffer );
+		glPixelStorei( GL_PACK_ALIGNMENT, 2 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 1 );
+		glPixelStorei( GL_PACK_ROW_LENGTH, 0 );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, 3 );
+		glEnable( GL_BLEND );
+		glBlendFuncSeparate( GL_ONE, GL_ONE, GL_ZERO, GL_ONE );
+		glBlendEquationSeparate( GL_MAX, GL_FUNC_REVERSE_SUBTRACT );
+		glEnable( GL_SCISSOR_TEST );
+		glScissor( vx, vy, vw, vh );
+		glClearColor( 0.1f, 0.2f, 0.3f, 0.4f );
+		glViewport( vx, vy, vw, vh );
+	}
+
+	void Clean()
+	{
+		glBindVertexArray( 0 );
+		glBindBuffer( GL_ARRAY_BUFFER, 0 );
+		glUseProgram( 0 );
+		for( int u = 4; u >= 0; --u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			glBindTexture( GL_TEXTURE_2D, 0 );
+		}
+		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+		glBindRenderbuffer( GL_RENDERBUFFER, 0 );
+		glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_UNPACK_ROW_LENGTH, 0 );
+		glDisable( GL_BLEND );
+		glBlendFuncSeparate( GL_ONE, GL_ZERO, GL_ONE, GL_ZERO );
+		glBlendEquationSeparate( GL_FUNC_ADD, GL_FUNC_ADD );
+		glDisable( GL_SCISSOR_TEST );
+	}
+
+	void Release()
+	{
+		glDeleteVertexArrays( 1, &vao );
+		glDeleteBuffers( 1, &buffer );
+		glDeleteProgram( program );
+		glDeleteTextures( 5, textures );
+		glDeleteFramebuffers( 1, &readFbo );
+		glDeleteRenderbuffers( 1, &renderbuffer );
+	}
+};
+
+/// Every piece of state HostGL::Dirty sets, by name.
+std::vector< std::pair< std::string, GLint > > snapshotGL()
+{
+	std::vector< std::pair< std::string, GLint > > s;
+	auto i = [ & ]( const char* name, GLenum e ) {
+		GLint v = 0;
+		glGetIntegerv( e, &v );
+		s.emplace_back( name, v );
+	};
+	i( "vertex array", GL_VERTEX_ARRAY_BINDING );
+	i( "array buffer", GL_ARRAY_BUFFER_BINDING );
+	i( "program", GL_CURRENT_PROGRAM );
+	i( "active unit", GL_ACTIVE_TEXTURE );
+	GLint active = 0;
+	glGetIntegerv( GL_ACTIVE_TEXTURE, &active );
+	for( int u = 0; u < 5; ++u )
+	{
+		glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+		GLint v = 0;
+		glGetIntegerv( GL_TEXTURE_BINDING_2D, &v );
+		s.emplace_back( "unit " + std::to_string( u ) + " texture", v );
+	}
+	glActiveTexture( static_cast< GLenum >( active ) );
+	i( "draw framebuffer", GL_DRAW_FRAMEBUFFER_BINDING );
+	i( "read framebuffer", GL_READ_FRAMEBUFFER_BINDING );
+	i( "renderbuffer", GL_RENDERBUFFER_BINDING );
+	i( "pack alignment", GL_PACK_ALIGNMENT );
+	i( "unpack alignment", GL_UNPACK_ALIGNMENT );
+	i( "pack row length", GL_PACK_ROW_LENGTH );
+	i( "unpack row length", GL_UNPACK_ROW_LENGTH );
+	s.emplace_back( "blend", glIsEnabled( GL_BLEND ) );
+	i( "blend src rgb", GL_BLEND_SRC_RGB );
+	i( "blend dst rgb", GL_BLEND_DST_RGB );
+	i( "blend src alpha", GL_BLEND_SRC_ALPHA );
+	i( "blend dst alpha", GL_BLEND_DST_ALPHA );
+	i( "blend equation rgb", GL_BLEND_EQUATION_RGB );
+	i( "blend equation alpha", GL_BLEND_EQUATION_ALPHA );
+	s.emplace_back( "scissor test", glIsEnabled( GL_SCISSOR_TEST ) );
+	s.emplace_back( "depth test", glIsEnabled( GL_DEPTH_TEST ) );
+	s.emplace_back( "cull face", glIsEnabled( GL_CULL_FACE ) );
+	GLint vp[ 4 ] = {};
+	glGetIntegerv( GL_VIEWPORT, vp );
+	for( int k = 0; k < 4; ++k )
+		s.emplace_back( "viewport[" + std::to_string( k ) + "]", vp[ k ] );
+	GLfloat clear[ 4 ] = {};
+	glGetFloatv( GL_COLOR_CLEAR_VALUE, clear );
+	for( int k = 0; k < 4; ++k )
+		s.emplace_back( "clear colour[" + std::to_string( k ) + "]", static_cast< GLint >( std::lround( clear[ k ] * 1000.0f ) ) );
+	return s;
+}
+
+std::string diffGL( const std::vector< std::pair< std::string, GLint > >& a, const std::vector< std::pair< std::string, GLint > >& b )
+{
+	std::string out;
+	for( size_t k = 0; k < a.size() && k < b.size(); ++k )
+		if( a[ k ].second != b[ k ].second )
+			out += ( out.empty() ? "" : ", " ) + a[ k ].first + " " + std::to_string( a[ k ].second ) + " -> " + std::to_string( b[ k ].second );
+	return out;
+}
+
+void glstateCheck( int W, int H, int fault )
+{
+	HostGL host;
+	host.Make();
+	Carousel plugin;
+	plugin.SetFaultForTest( fault );
+	//The governor's timer queries run (they are state too), at a budget no
+	//renderer reaches, so the frames are the clean host's full kernel.
+	plugin.SetGovernorForTest( true );
+	plugin.SetBlurBudgetForTest( 1.0e15 );
+	Target out;
+	out.Init( W, H, false );
+	const GLuint a = makeTexture( W, H, false, slideCard( W, H, false, true ).data() );
+	const GLuint b = makeTexture( W, H, false, slideCard( W, H, true, true ).data() );
+	FFGLTextureStruct as = {}, bs = {};
+	for( FFGLTextureStruct* s : { &as, &bs } )
+	{
+		s->Width = s->HardwareWidth = static_cast< FFUInt32 >( W );
+		s->Height = s->HardwareHeight = static_cast< FFUInt32 >( H );
+	}
+	as.Handle                  = a;
+	bs.Handle                  = b;
+	FFGLTextureStruct* ins[ 2 ] = { &as, &bs };
+	ProcessOpenGLStruct process = {};
+	process.numInputTextures    = 2;
+	process.inputTextures       = ins;
+	process.HostFBO             = out.fbo;
+
+	//InitGL, at a viewport of the host's own.
+	host.Dirty( out.fbo, 3, 5, W - 7, H - 9 );
+	auto before = snapshotGL();
+	FFGLViewportStruct viewport = {};
+	viewport.width              = static_cast< FFUInt32 >( W );
+	viewport.height             = static_cast< FFUInt32 >( H );
+	const bool initOk           = plugin.InitGL( &viewport ) == FF_SUCCESS;
+	std::string changed         = diffGL( before, snapshotGL() );
+	Check( initOk && changed.empty(), "InitGL leaves the host's GL state as it found it" + ( changed.empty() ? std::string() : ": " + changed ) );
+	host.Clean();
+
+	//The frames: B changed, so both lamps lit mid-dissolve and B blurred;
+	//then A changed too.
+	MixRig clean;
+	if( !clean.Init( W, H, false, fault ) )
+		return;
+	clean.startSeconds = kStart;
+	clean.UploadA( slideCard( W, H, false, true ) );
+	clean.UploadB( slideCard( W, H, true, true ) );
+	plugin.ClockForTest().SetScaleForTest( 0.001 );
+	std::string firstChange;
+	int changedFrames = 0, blurredFrames = 0;
+	size_t differ = 0;
+	for( int k = 0; k < 90; ++k )
+	{
+		for( Carousel* p : { &plugin, &clean.plugin } )
+		{
+			if( k == 0 )
+			{
+				setByName( *p, "Opacity", 0.5f );
+				setByName( *p, "Time", 0.0f );
+				setByName( *p, "Pop", 1.0f );
+			}
+			if( k == 4 )
+				setByName( *p, "Change B", 1.0f );
+			if( k == 5 )
+				setByName( *p, "Change B", 0.0f );
+			if( k == 40 )
+				setByName( *p, "Change A", 1.0f );
+			if( k == 41 )
+				setByName( *p, "Change A", 0.0f );
+		}
+		clean.Step();
+		const Image want = clean.Pixels();
+		plugin.SetTime( ( kStart + k / 60.0 ) / 0.001 );
+		glBindFramebuffer( GL_FRAMEBUFFER, out.fbo );
+		glViewport( 0, 0, W, H );
+		glDisable( GL_SCISSOR_TEST );
+		glDisable( GL_BLEND );
+		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+		glClear( GL_COLOR_BUFFER_BIT );
+		host.Dirty( out.fbo, 0, 0, W, H );
+		before = snapshotGL();
+		plugin.ProcessOpenGL( &process );
+		changed = diffGL( before, snapshotGL() );
+		if( !changed.empty() )
+		{
+			++changedFrames;
+			if( firstChange.empty() )
+				firstChange = changed;
+		}
+		const Instant& in = plugin.InstantForTest();
+		blurredFrames += in.p[ 1 ].sigmaPx > 0.0 || in.p[ 0 ].sigmaPx > 0.0;
+		host.Clean();
+		differ += differingBytes( out.Pixels(), want );
+	}
+	Check( changedFrames == 0 && blurredFrames >= 30, fmt( "90 frames (%.0f with a blur): %.0f change the host's GL state", blurredFrames, changedFrames )
+	                                                       + ( firstChange.empty() ? std::string() : ": " + firstChange ) );
+	Check( differ == 0, fmt( "and the host's blend MAX, scissor and bindings change %.0f bytes against a clean host's frames", differ ) );
+
+	host.Dirty( out.fbo, 3, 5, W - 7, H - 9 );
+	before = snapshotGL();
+	plugin.DeInitGL();
+	changed = diffGL( before, snapshotGL() );
+	Check( changed.empty(), "DeInitGL leaves it as it found it" + ( changed.empty() ? std::string() : ": " + changed ) );
+	host.Clean();
+	glDeleteTextures( 1, &a );
+	glDeleteTextures( 1, &b );
+	out.Release();
+	host.Release();
+}
+
+int runGLState()
+{
+	std::printf( "the host's GL state, dirtied everywhere, after InitGL, every frame and DeInitGL\n" );
+	atBothRasters( []( int w, int h, int f ) { glstateCheck( w, h, f ); }, { { kFaultLeaveBound, "a texture left bound" } } );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --repeats: Resolume draws each instant two or more times (preview, output,
+// thumbnails), SetTime repeating the same time while the wall clock moves on
+// (host fact 1). Every draw of an instant must be the same picture, and
+// drawing each three times must leave the run byte for byte the run drawn
+// once: a slide change, a dissolve and a Take, with the unit declared and
+// while the plugin is still voting on it (the wall clock's delta used to
+// step every repeat then).
+//---------------------------------------------------------------------------
+void repeatsCheck( int W, int H, int fault )
+{
+	for( int vote = 0; vote < 2; ++vote )
+	{
+		MixRig once, thrice;
+		if( !once.Init( W, H, false, fault ) || !thrice.Init( W, H, false, fault ) )
+			return;
+		for( MixRig* r : { &once, &thrice } )
+		{
+			r->startSeconds = kStart;
+			r->declareUnit  = vote == 0;
+			r->wallFollows  = true;
+			r->UploadA( slideCard( W, H, false ) );
+			r->UploadB( slideCard( W, H, true ) );
+		}
+		size_t againDiffer = 0, runDiffer = 0;
+		for( int k = 0; k < 150; ++k )
+		{
+			for( MixRig* r : { &once, &thrice } )
+			{
+				if( k == 3 )
+					r->Press( "Change B" );
+				if( k == 4 )
+					r->Release( "Change B" );
+				if( k == 2 )
+					r->Set( "Opacity", 0.3f );
+				if( k == 90 )
+					r->Press( "Take" );
+				if( k == 91 )
+					r->Release( "Take" );
+			}
+			once.Step();
+			thrice.Step();
+			const Image first = thrice.Pixels();
+			runDiffer += differingBytes( first, once.Pixels() );
+			for( int r = 1; r < 3; ++r )
+			{
+				//The wall clock moves on between the draws of one instant.
+				thrice.plugin.ClockForTest().SetWallForTest( thrice.SecondsOf( k ) - thrice.startSeconds + 1.0 + 0.004 * r );
+				thrice.Again();
+				againDiffer += differingBytes( thrice.Pixels(), first );
+			}
+		}
+		const std::string what = vote ? "the unit by vote" : "the unit declared";
+		Check( againDiffer == 0, what + fmt( ": 150 instants each drawn three times, the wall clock moving 4 ms a draw: the repeats differ from the first draw in %.0f bytes", againDiffer ) );
+		Check( runDiffer == 0, what + fmt( ": drawn three times against once, %.0f bytes differ", runDiffer ) );
+	}
+}
+
+int runRepeats()
+{
+	std::printf( "an instant drawn three times: the same picture, and nothing advances\n" );
+	atBothRasters( []( int w, int h, int f ) { repeatsCheck( w, h, f ); }, {} );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --governor: a blurred frame's GPU time is read from a GL_TIME_ELAPSED query
+// once it is available (never waited on). Over the budget the kernel's taps
+// each side halve, down to 2; under a quarter of it they double back to 48,
+// and the picture is then the ungoverned one to the byte. A host timing its
+// own work keeps its query: the plugin does not start one inside it, and no
+// GL error is raised. The cost of a governed frame is printed against the
+// full kernel's (the bound: on Apple's software renderer a full 1080p blur
+// is seconds a frame).
+//---------------------------------------------------------------------------
+double blurredFrameMs( MixRig& rig, int frames )
+{
+	glFinish();
+	const auto t0 = std::chrono::steady_clock::now();
+	for( int k = 0; k < frames; ++k )
+		rig.Step();
+	glFinish();
+	return std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - t0 ).count() / frames;
+}
+
+void governorCheck( int W, int H )
+{
+	MixRig governed, full;
+	governed.governor = true;
+	if( !governed.Init( W, H, false ) || !full.Init( W, H, false ) )
+		return;
+	for( MixRig* r : { &governed, &full } )
+	{
+		r->startSeconds = kStart;
+		r->UploadA( slideCard( W, H, false ) );
+		r->UploadB( slideCard( W, H, true ) );
+		r->Set( "Curve", 1.0f );
+		r->Set( "Time", 0.0f );
+		r->Set( "Opacity", 0.5f );
+		r->Set( "Pop", 1.0f );
+		r->Press( "Change A" );
+		r->Press( "Change B" );
+	}
+	governed.plugin.SetBlurBudgetForTest( 1.0 );//every blurred frame is over
+	int frames = 0, cutAt = -1;
+	while( frames < 400 && cutAt < 0 )
+	{
+		governed.Step();
+		full.Step();
+		governed.Release( "Change A" );
+		governed.Release( "Change B" );
+		full.Release( "Change A" );
+		full.Release( "Change B" );
+		++frames;
+		if( governed.plugin.TapCapForTest() == 2 )
+			cutAt = frames;
+	}
+	const Instant& in = governed.plugin.InstantForTest();
+	Check( cutAt > 0 && governed.plugin.LastBlurNsForTest() > 0.0 && in.p[ 0 ].sigmaPx > 0.0,
+	       fmt( "a budget of 1 ns: the taps each side fall from 48 to 2 by frame %.0f (the last blurred frame read %.3f ms)", cutAt,
+	            governed.plugin.LastBlurNsForTest() / 1.0e6 ) );
+	const size_t cutDiffer = differingBytes( governed.Pixels(), full.Pixels() );
+	Check( cutDiffer > 0, fmt( "and the cut blur is a different picture (%.0f bytes)", cutDiffer ) );
+	const double cutMs  = blurredFrameMs( governed, 6 );
+	const double fullMs = blurredFrameMs( full, 6 );
+	std::printf( "  (%dx%d, both slides blurred, sigma %.2f px: %.3f ms a frame at 2 taps, %.3f ms at the full %d)\n", W, H, in.p[ 0 ].sigmaPx, cutMs, fullMs,
+	             static_cast< int >( std::ceil( 4.0 * in.p[ 0 ].sigmaPx ) ) );
+
+	//Recovery: a budget nothing reaches, and the taps double back.
+	governed.plugin.SetBlurBudgetForTest( 1.0e15 );
+	int back = -1;
+	for( int k = 0; k < 120 && back < 0; ++k )
+	{
+		governed.Step();
+		full.Step();
+		if( governed.plugin.TapCapForTest() == kMaxTaps )
+			back = k + 1;
+	}
+	governed.Step();
+	full.Step();
+	const bool stillBlurred = governed.plugin.InstantForTest().p[ 0 ].sigmaPx > 0.0;
+	Check( back > 0 && stillBlurred && differingBytes( governed.Pixels(), full.Pixels() ) == 0,
+	       fmt( "a budget nothing reaches: back to 48 taps %.0f frames later, and the picture is the full kernel's to the byte", back ) );
+
+	//A host timing its own frame around the plugin's.
+	while( glGetError() != GL_NO_ERROR )
+	{
+	}
+	GLuint hostQuery = 0;
+	glGenQueries( 1, &hostQuery );
+	glBeginQuery( GL_TIME_ELAPSED, hostQuery );
+	governed.Step();
+	GLint inside = 0;
+	glGetQueryiv( GL_TIME_ELAPSED, GL_CURRENT_QUERY, &inside );
+	glEndQuery( GL_TIME_ELAPSED );
+	GLuint64 hostNs = 0;
+	glGetQueryObjectui64v( hostQuery, GL_QUERY_RESULT, &hostNs );
+	const GLenum error = glGetError();
+	glDeleteQueries( 1, &hostQuery );
+	Check( static_cast< GLuint >( inside ) == hostQuery && error == GL_NO_ERROR && hostNs > 0,
+	       fmt( "a host's own GL_TIME_ELAPSED query around the frame is left running and reads %.3f ms; GL error 0x%.0f", hostNs / 1.0e6, error ) );
+}
+
+int runGovernor()
+{
+	std::printf( "the blur governor: over its GPU budget the kernel is cut; under a quarter of it, restored\n" );
+	for( const Raster& r : kRasters )
+	{
+		std::printf( "\n %dx%d\n", r.w, r.h );
+		governorCheck( r.w, r.h );
+	}
+	//1080p too, where the blur is wide enough to matter -- but not on the
+	//software renderer, where its full-kernel frames are seconds each
+	//(CATEST_GOVERNOR_1080=1 runs it there anyway).
+	const char* force = std::getenv( "CATEST_GOVERNOR_1080" );
+	if( !softwareRenderer() || ( force != nullptr && std::strcmp( force, "1" ) == 0 ) )
+	{
+		std::printf( "\n 1920x1080\n" );
+		governorCheck( 1920, 1080 );
+	}
 	return failures == 0 ? 0 : 1;
 }
 
@@ -2138,7 +2702,7 @@ void flipRows( const Image& in, Image& out, int width, int height )
 }
 
 int runPipe( int width, int height, int srcWidth, int srcHeight, double fps, const std::string& scriptPath, const std::string& srcPath, const std::string& inputB,
-             const std::vector< std::string >& settings )
+             const std::vector< std::string >& settings, int repeat )
 {
 	signal( SIGPIPE, SIG_IGN );
 	MixRig rig;
@@ -2188,7 +2752,10 @@ int runPipe( int width, int height, int srcWidth, int srcHeight, double fps, con
 			if( !std::isnan( v ) )
 				rig.plugin.SetFloatParameter( track.id, v );
 		}
-		if( !rig.Step() )
+		bool drawn = rig.Step();
+		for( int r = 1; r < repeat; ++r )
+			drawn = rig.Again() && drawn;
+		if( !drawn )
 		{
 			std::fprintf( stderr, "ProcessOpenGL failed at frame %d\n", index );
 			result = 1;
@@ -2227,11 +2794,13 @@ void usage()
 		"  --script PATH     cues for --out and --pipe: 'frame Name value'; standard parameters ramp, the rest step\n"
 		"  --list            every parameter, its kind, default and range\n"
 		"  --names --mixer --unchanged --lamp --colour --dissolve --cut --change --pop --alpha\n"
-		"  --linear --resize --rates --clock --mutation\n"
+		"  --linear --resize --rates --clock --mutation --construct --glstate --repeats --governor\n"
 		"                    the checks (see the top of tools/catest/main.cpp)\n"
 		"  --bench           ms/frame at 720p, 1080p and 4K (--frames N, default 30)\n"
 		"  --pipe            raw RGBA Dest frames on stdin, raw RGBA frames on stdout\n"
 		"  --pipe-src PATH   raw RGBA Src frames for --pipe (a file or FIFO); default: --input-b, held\n"
+		"  --repeat N        --out and --pipe draw every frame N times at the same host time, as\n"
+		"                    Resolume does (preview, output, thumbnails); the last draw is kept\n"
 		"  --help\n",
 		kCardNames );
 }
@@ -2254,13 +2823,14 @@ int main( int argc, char** argv )
 {
 	std::string outPath = "carousel.png";
 	std::string inputA = "slide", inputB = "slide";
-	int width = 1280, height = 720, srcWidth = 0, srcHeight = 0, frames = 0;
+	int width = 1280, height = 720, srcWidth = 0, srcHeight = 0, frames = 0, repeat = 1;
 	double fps    = 60.0;
 	bool wantList = false, wantBench = false, wantPipe = false;
 	std::string scriptPath, srcPath, check;
 	std::vector< std::string > settings;
 	static const char* checks[] = { "--names", "--mixer", "--unchanged", "--lamp", "--colour", "--dissolve", "--cut", "--change",
-		                            "--pop", "--alpha", "--linear", "--resize", "--rates", "--clock", "--mutation" };
+		                            "--pop", "--alpha", "--linear", "--resize", "--rates", "--clock", "--mutation",
+		                            "--construct", "--glstate", "--repeats", "--governor" };
 
 	for( int i = 1; i < argc; ++i )
 	{
@@ -2317,6 +2887,17 @@ int main( int argc, char** argv )
 				return 2;
 			}
 		}
+		else if( argument == "--repeat" && hasNext )
+		{
+			char* end        = nullptr;
+			const long value = std::strtol( argv[ ++i ], &end, 10 );
+			if( end == nullptr || *end != '\0' || value <= 0 || value > 100 )
+			{
+				std::fprintf( stderr, "--repeat wants a whole number, 1 to 100\n" );
+				return 2;
+			}
+			repeat = static_cast< int >( value );
+		}
 		else if( argument == "--set" && hasNext )
 			settings.push_back( argv[ ++i ] );
 		else if( argument == "--list" )
@@ -2346,6 +2927,8 @@ int main( int argc, char** argv )
 		return runList();
 	if( check == "--names" )
 		return runNames();
+	if( check == "--construct" )
+		return runConstruct();
 
 	CGLContextObj context = createContext();
 	if( context == nullptr )
@@ -2383,10 +2966,16 @@ int main( int argc, char** argv )
 		result = runClock();
 	else if( check == "--mutation" )
 		result = runMutation();
+	else if( check == "--glstate" )
+		result = runGLState();
+	else if( check == "--repeats" )
+		result = runRepeats();
+	else if( check == "--governor" )
+		result = runGovernor();
 	else if( wantBench )
 		result = runBench( frames > 0 ? frames : 30 );
 	else if( wantPipe )
-		result = runPipe( width, height, srcWidth, srcHeight, fps, scriptPath, srcPath, inputB, settings );
+		result = runPipe( width, height, srcWidth, srcHeight, fps, scriptPath, srcPath, inputB, settings, repeat );
 	else
 	{
 		MixRig rig;
@@ -2410,6 +2999,8 @@ int main( int argc, char** argv )
 					rig.plugin.SetFloatParameter( track.id, v );
 			}
 			ok = rig.Step() && ok;
+			for( int r = 1; r < repeat; ++r )
+				ok = rig.Again() && ok;
 		}
 		if( !ok || !writePng( outPath, width, height, rig.Pixels() ) )
 		{

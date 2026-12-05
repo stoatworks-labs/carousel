@@ -66,11 +66,12 @@ bool compile( FFGLShader& shader, const std::string& fragment, const char* what 
 	return false;
 }
 
-/// The Gaussian's half-kernel, normalised over -radius .. radius.
-/// `dropLast` is the negative control kFaultKernelMass.
-int gaussian( double sigma, float weights[ kMaxTaps + 1 ], bool dropLast )
+/// The Gaussian's half-kernel, normalised over -radius .. radius, at most
+/// `cap` taps each side (the governor's). `dropLast` is the negative control
+/// kFaultKernelMass.
+int gaussian( double sigma, float weights[ kMaxTaps + 1 ], bool dropLast, int cap )
 {
-	const int radius = std::min( kMaxTaps, static_cast< int >( std::ceil( 4.0 * sigma ) ) );
+	const int radius = std::min( std::min( kMaxTaps, cap ), static_cast< int >( std::ceil( 4.0 * sigma ) ) );
 	double w[ kMaxTaps + 1 ] = {};
 	double sum               = 0.0;
 	for( int k = 0; k <= radius; ++k )
@@ -162,7 +163,10 @@ Carousel::Carousel()
 
 	FFGLLog::LogToHost( "Created Carousel mixer" );
 
-	diag::init();
+	//No diag::init() here, and nothing slow: the log folder is made in the
+	//first InitGL. Arena 7.29 deletes the SDK's prototype mid-instantiateGL
+	//if a constructor is slow, and deinitialises one plugin on another thread
+	//while it constructs the next (fact 5 of the fleet's host facts).
 	instance = ++gInstances;
 }
 
@@ -176,6 +180,21 @@ void Carousel::SetFaultForTest( int mask )
 //---------------------------------------------------------------------------
 FFResult Carousel::InitGL( const FFGLViewportStruct* vp )
 {
+	//Whatever ffglex does to the host's vertex array, array buffer and
+	//program while compiling and building the quad goes back on the way out.
+	ScopedGLState state;
+
+	//The slow one-time work, here and not in the constructor: the log folder
+	//(mkdir, one component at a time) and, the first time in the process,
+	//the lamps' steady light table.
+	diag::init();
+	if( !hostLine.empty() )
+	{
+		diag::info( hostLine );
+		hostLine.clear();
+	}
+	model.Prepare();
+
 	diag::info( std::string( "GL vendor=" ) + glStringOrUnknown( GL_VENDOR ) + " renderer=" + glStringOrUnknown( GL_RENDERER )
 	            + " version=" + glStringOrUnknown( GL_VERSION ) );
 
@@ -305,9 +324,10 @@ FFResult Carousel::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const FFGLTextureStruct* slides[ 2 ] = { &dest, &src };
 
 	//Everything below changes GL state; all of it goes back on the way out,
-	//whichever way out it is.
+	//whichever way out it is: the program, units 0-3, both framebuffer
+	//bindings and the viewport included.
 	ScopedGLState state;
-	glDisable( GL_BLEND );
+	state.restoreTextures = ( fault & kFaultLeaveBound ) == 0;
 
 	//The blur buffers, before anything is bound for the frame. A dark
 	//projector's blur would be multiplied by zero: skip it.
@@ -319,38 +339,78 @@ FFResult Carousel::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		const ProjectorNow& o = inst.p[ p ];
 		if( o.sigmaPx <= 0.0 || isExactly( o.gain, 0.0 ) )
 			continue;
-		if( !blur[ p ].Ensure( outW, outH ) )
+		if( !blur[ p ].Ensure( outW, outH ) || !film.Ensure( outW, outH ) )
 		{
 			LogGuard( 32u, ( "a blur buffer of " + std::to_string( outW ) + "x" + std::to_string( outH ) + " the GL would not make" ).c_str() );
-			glBindFramebuffer( GL_FRAMEBUFFER, pGL->HostFBO );
 			return FF_FAIL;
 		}
 		blurred[ p ] = true;
-		radius[ p ]  = gaussian( o.sigmaPx, weights[ p ], ( fault & kFaultKernelMass ) != 0 );
+		radius[ p ]  = gaussian( o.sigmaPx, weights[ p ], ( fault & kFaultKernelMass ) != 0, governorOn ? tapCap : kMaxTaps );
 	}
 
+	//The governor: last frames' timings first (never waited on), then this
+	//frame's query around everything it draws, if the host is not timing
+	//something itself (one GL_TIME_ELAPSED query may be active at a time).
+	GLuint timing = 0;
+#if !defined( __EMSCRIPTEN__ )
+	if( governorOn )
+	{
+		readTimers();
+		GLint hostQuery = 0;
+		glGetQueryiv( GL_TIME_ELAPSED, GL_CURRENT_QUERY, &hostQuery );
+		if( ( blurred[ 0 ] || blurred[ 1 ] ) && hostQuery == 0 && !timerBusy[ timerNext ] )
+		{
+			if( timers[ 0 ] == 0 )
+				glGenQueries( kTimers, timers );
+			timing = timers[ timerNext ];
+			timerBusy[ timerNext ] = true;
+			timerNext = ( timerNext + 1 ) % kTimers;
+			glBeginQuery( GL_TIME_ELAPSED, timing );
+		}
+	}
+#endif
+
 	//-----------------------------------------------------------------
-	// 1. The horizontal half of each out-of-focus slide's blur.
+	// 1. The horizontal half of each out-of-focus slide's blur: the slide
+	// resampled and decoded once into the shared film buffer, then blurred
+	// from it into the projector's own.
 	//-----------------------------------------------------------------
 	if( blurred[ 0 ] || blurred[ 1 ] )
 	{
+		float one[ kMaxTaps + 1 ] = { 1.0f };
 		glUseProgram( blurShader.GetGLID() );
 		blurShader.Set( "Slide", 0 );
+		blurShader.Set( "Film", 1 );
 		blurShader.Set( "Fault", fault );
 		blurShader.Set( "Linear", now.linear ? 1 : 0 );
 		glUniform2i( blurShader.FindUniform( "OutSize" ), outW, outH );
+		glViewport( 0, 0, outW, outH );
 		for( int p = 0; p < 2; ++p )
 		{
 			if( !blurred[ p ] )
 				continue;
-			bindUnit( 0, slides[ p ]->Handle );
 			const int* size = p == 0 ? sizeA : sizeB;
 			glUniform2i( blurShader.FindUniform( "SlideSize" ), size[ 0 ], size[ 1 ] );
+
+			//The film: Radius 0, weight 1, from the slide. Unit 1 holds the
+			//slide too: a sampler with nothing bound is "unloadable" to
+			//Apple's driver, and the film buffer is this draw's target.
+			bindUnit( 0, slides[ p ]->Handle );
+			bindUnit( 1, slides[ p ]->Handle );
+			blurShader.Set( "FromFilm", 0 );
+			blurShader.Set( "Radius", 0 );
+			glUniform1fv( blurShader.FindUniform( "Weight" ), kMaxTaps + 1, one );
+			glBindFramebuffer( GL_FRAMEBUFFER, film.Framebuffer() );
+			quad.Draw();
+
+			//The blur, from the film.
+			bindUnit( 1, film.Texture() );
+			blurShader.Set( "FromFilm", 1 );
 			blurShader.Set( "Radius", radius[ p ] );
 			glUniform1fv( blurShader.FindUniform( "Weight" ), kMaxTaps + 1, weights[ p ] );
 			glBindFramebuffer( GL_FRAMEBUFFER, blur[ p ].Framebuffer() );
-			glViewport( 0, 0, outW, outH );
 			quad.Draw();
+			bindUnit( 1, 0 );
 		}
 	}
 
@@ -392,20 +452,60 @@ FFResult Carousel::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	screenShader.Set( "ExactB", exactB ? 1 : 0 );
 
 	quad.Draw();
+#if !defined( __EMSCRIPTEN__ )
+	if( timing != 0 )
+		glEndQuery( GL_TIME_ELAPSED );
+#endif
 
-	//Leave nothing bound: after DeInitGL a blur buffer left on a unit is a
-	//deleted texture in the host's context.
-	if( fault & kFaultLeaveBound )
-		glActiveTexture( GL_TEXTURE0 );
-	else
-		unbindTextureUnits( 4 );
-	glUseProgram( 0 );
+	//The state's destructor puts back what the host had on units 0-3, its
+	//program and its framebuffers: after DeInitGL a blur buffer left on a
+	//unit would be a deleted texture in the host's context.
 	return FF_SUCCESS;
+}
+
+void Carousel::readTimers()
+{
+#if !defined( __EMSCRIPTEN__ )
+	for( int i = 0; i < kTimers; ++i )
+	{
+		if( !timerBusy[ i ] )
+			continue;
+		GLint available = 0;
+		glGetQueryObjectiv( timers[ i ], GL_QUERY_RESULT_AVAILABLE, &available );
+		if( !available )
+			continue;
+		GLuint64 ns = 0;
+		glGetQueryObjectui64v( timers[ i ], GL_QUERY_RESULT, &ns );
+		timerBusy[ i ] = false;
+		lastBlurNs     = static_cast< double >( ns );
+		if( lastBlurNs > blurBudgetNs && tapCap > 2 )
+		{
+			tapCap = std::max( 2, tapCap / 2 );
+			if( ++governorLines <= 20 )
+				diag::warn( "a blurred frame took " + std::to_string( lastBlurNs / 1.0e6 ) + " ms of GPU time: the blur is cut to " + std::to_string( tapCap )
+			            + " taps each side (instance #" + std::to_string( instance ) + ")" );
+		}
+		else if( lastBlurNs < 0.25 * blurBudgetNs && tapCap < kMaxTaps )
+			tapCap = std::min( kMaxTaps, tapCap * 2 );
+	}
+#endif
 }
 
 //---------------------------------------------------------------------------
 FFResult Carousel::DeInitGL()
 {
+	ScopedGLState state;
+#if !defined( __EMSCRIPTEN__ )
+	if( timers[ 0 ] != 0 )
+	{
+		glDeleteQueries( kTimers, timers );
+		for( int i = 0; i < kTimers; ++i )
+		{
+			timers[ i ]    = 0;
+			timerBusy[ i ] = false;
+		}
+	}
+#endif
 	if( frames > 0 )
 		diag::info( "DeInitGL after " + std::to_string( frames ) + " frames, last Opacity " + std::to_string( params[ PT_OPACITY ] )
 		            + " (instance #" + std::to_string( instance ) + ")" );
@@ -414,6 +514,7 @@ FFResult Carousel::DeInitGL()
 	quad.Release();
 	blur[ 0 ].Destroy();
 	blur[ 1 ].Destroy();
+	film.Destroy();
 	return FF_SUCCESS;
 }
 
@@ -488,6 +589,13 @@ FFResult Carousel::SetTextParameter( unsigned int index, const char* value )
 void Carousel::SetHostInfo( const char* hostname, const char* version )
 {
 	CFFGLPlugin::SetHostInfo( hostname, version );
-	diag::info( std::string( "host=" ) + ( hostname ? hostname : "?" ) + " version=" + ( version ? version : "?" ) + " loaded from "
-	            + diag::modulePath() );
+	//The host may say this before the first InitGL, when there is no log
+	//folder yet: kept, and written there.
+	hostLine = std::string( "host=" ) + ( hostname ? hostname : "?" ) + " version=" + ( version ? version : "?" ) + " loaded from "
+	           + diag::modulePath();
+	if( !diag::logPath().empty() )
+	{
+		diag::info( hostLine );
+		hostLine.clear();
+	}
 }

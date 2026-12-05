@@ -32,6 +32,19 @@ double Clock::Tick()
 	const double hostDelta = both ? raw_ - lastRaw_ : 0.0;
 	const double wallDelta = lastWall_ >= 0.0 ? wall - lastWall_ : 0.0;
 
+	//A repeat draw of the same instant: nothing moves, not even the
+	//readings the next step is measured from. The unit undecided, a step of
+	//under kRepeatSeconds in either unit is under it in seconds too.
+	const double unit = scale_ != 0.0 ? scale_ : 1.0;
+	if( both && hostDelta >= 0.0 && hostDelta * unit < kRepeatSeconds )
+	{
+		if( ++repeatRun_ <= kMaxRepeats )
+			return 0.0;
+		repeatRun_ = 0;//a stopped clock: this call counts, and the run starts again
+	}
+	else
+		repeatRun_ = 0;
+
 	//The vote: a paused host, a looping clip or a stalled frame says nothing.
 	if( scale_ == 0.0 && both && hostDelta > 0.0 && wallDelta >= 0.0005 )
 	{
