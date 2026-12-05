@@ -28,22 +28,47 @@ captured from Resolume: projector A alone (fader 0), half way (fader 0.5), proje
 lamp's light and warms from 3350 K to 2457 K. The slides are single frames of Resolume's demo
 clips NoHopeJustFear_44 and IntoTheGlow_02.*
 
-> **Before you rely on this:** this is **v0.1.0**, the first release, and early days. The
+> **Before you rely on this:** this is **v0.1.1**, and early days. The
 > lamps are measured, not just asserted. An offline harness drives the plugin's own code with
 > two real inputs, at two sizes, on an Apple Silicon Mac's GPU and again on Apple's software
 > renderer, against its **own** model of the lamps. Every frame of a cut and a dissolve
 > matches it within a derived tolerance; the colour temperature read back out of the picture
 > is the filament's to **0.0005 K**; a cut at Time 0 leaves the frame at the cut **bit for
 > bit** the frame before it; one projector alone at rest gives its slide back unchanged.
-> Nineteen deliberately wrong versions of the plugin and thirty-five one-character sabotages
+> Nineteen deliberately wrong versions of the plugin and thirty-seven one-character sabotages
 > of its code are all caught. In **Resolume Arena 7.29.0 on a Mac** and **7.27.1 on Windows**
-> it registers as a mixer, takes its dissolve from the layer's fader, and draws what the
-> harness draws to the code value. But that was over test stills: it hasn't been through a
-> slide show or a show yet. The lamp model, the shutter's timing and the
+> v0.1.0 registered as a mixer, took its dissolve from the layer's fader, and drew what the
+> harness draws to the code value. v0.1.1 has been loaded in Arena 7.29 on a Mac and its
+> controls listed; v0.1.1 on Windows: WINDOWS_PENDING. All of that was over test stills: it
+> hasn't been through a slide show or a show yet. The lamp model, the shutter's timing and the
 > slide's warming time are assumptions (see [Known limits](#known-limits)). **Try it on a
 > spare layer first**, and shout if anything misbehaves.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human author.
+
+---
+
+## What's new in v0.1.1
+
+- **Partly transparent layers mix correctly.** Resolume hands a mixer the layer below with
+  its colour already multiplied by its alpha, and v0.1.0 multiplied by it again, so a
+  half-transparent edge lit at a quarter. Now it lights at half. Opaque clips look exactly as
+  before.
+- **Creating the mixer is instant.** The slow setup now happens when the layer is first
+  drawn, not when Resolume creates the plugin, which removes a startup crash risk in Arena.
+- **It no longer changes Resolume's GL state**: whatever Resolume had set up for drawing is
+  handed back as it was, every frame.
+- **Preview, output and thumbnails agree.** Resolume draws each frame several times; in the
+  first few frames those draws could advance the lamps, so the preview and the output
+  differed. Every draw of one frame now shows the same lamps.
+- **Slide changes on a slow computer no longer freeze Resolume.** The blur after a slide
+  change is several times faster, and if a frame still takes too long the blur is narrowed
+  until it doesn't. A graphics card that draws the full blur in time never sees a difference.
+- **It uses more graphics memory once a slide has been blurred**: about 398 MB at 4K, up
+  from about 265 MB, for the extra buffer that makes the blur faster.
+
+There are no presets in Resolume's preset menu for SW Carousel: the presets the other
+Stoatworks plugins put there are for effects and sources, and this is a mixer.
 
 ---
 
@@ -93,7 +118,8 @@ filled to the frame.
 
 A "slide" is whatever the layer is playing: a still is the obvious thing, but a clip plays on
 through the gate. Each slide is its clip composited over black, so a transparent pixel is
-black film. The output is opaque: a screen is lit, not transparent.
+black film, and a half-transparent edge lets through half the light. The output is opaque: a
+screen is lit, not transparent.
 
 ---
 
@@ -269,9 +295,15 @@ and two demo clips, not from every clip.
 On the Mac it was measured on (an Apple M4 Max), the mean of 30 frames after a warm-up, with
 the GPU finished both sides: about **0.03 ms** a frame with the slides in focus, at any size
 up to 4K. While a slide is out of focus after a change (Pop 1 mm, both slides just changed,
-the worst case) it's **0.4 ms** at 720p, **1.1 ms** at 1080p and **7.9 ms** at 4K (47% of a
-60 fps frame), for the few seconds the slides take to warm. Another GPU will differ, and
-nothing has been timed inside Resolume.
+the worst case) it's **0.5 ms** at 720p, **1.0 ms** at 1080p and **5.9 ms** at 4K (35% of a
+60 fps frame; v0.1.0 took 7.9 ms), for the few seconds the slides take to warm. Another GPU
+will differ, and nothing has been timed inside Resolume.
+
+On a slow graphics card, or a computer drawing without one, a blurred frame can take far
+longer. From v0.1.1 the plugin times each blurred frame on the graphics card, and if one takes
+more than 12 ms it narrows the blur, step by step, until frames fit, then widens it again
+once there's room. So a freshly changed slide can look less out of focus there than on a fast
+card. On the M4 Max even the 4K worst case fits, so nothing is narrowed.
 
 ---
 
@@ -293,10 +325,12 @@ nothing has been timed inside Resolume.
   midpoint, at the default Pop). The lens was focused on a fully warm slide.
 - **Change didn't do anything.** A press during a cycle is ignored, so a second press within
   the second does nothing. On the dark projector a change is invisible, as it should be.
-- **The layer below looks darker than it should where it's partly transparent.** Arena hands
-  the layer below premultiplied, and this version takes it as straight alpha, so its soft
-  edges are darkened twice (see [Known limits](#known-limits)). Opaque clips are exactly
-  right.
+- **Soft edges look brighter than they did in v0.1.0.** v0.1.0 darkened partly transparent
+  edges twice; from v0.1.1 a half-transparent edge lights at half, as it should. Opaque clips
+  are unchanged.
+- **A new slide is barely blurred on this computer, but blurred on another.** On a slow
+  graphics card, or none, the plugin narrows the blur so Resolume keeps running (see
+  [Performance](#performance)).
 - **There's no Linear Light control.** Resolume hides a mixer's first parameter. It's on, as
   it should be.
 - **As a transition, it's odd.** SW Carousel is in the layer's transition list too. There
@@ -308,16 +342,16 @@ nothing has been timed inside Resolume.
 
 ## Known limits
 
-- **Tried in Resolume on test stills only.** It loads and draws in Resolume Arena 7.29.0 on a
-  Mac and in Arena 7.27.1 on Windows, the Windows one on Mesa's software renderer, not a
-  graphics card's driver. Nobody has run a slide show, or a show, through it yet, or timed it
-  inside Resolume.
-- **The layer below's soft edges are darkened twice.** In Arena on a Mac and on Windows, a
-  half-transparent white layer below came out exactly as if its colour had been multiplied by
-  its alpha twice: Arena hands the layer below premultiplied, and this version takes its
-  inputs as straight alpha. A pixel at alpha 0.5 lights as a quarter, not a half. Opaque
-  clips, and clips flattened onto black, are unaffected. Whether this layer (projector B)
-  arrives premultiplied too hasn't been measured.
+- **Tried in Resolume on test stills only.** v0.1.0 loaded and drew in Resolume Arena 7.29.0
+  on a Mac and in Arena 7.27.1 on Windows, the Windows one on Mesa's software renderer, not a
+  graphics card's driver. v0.1.1 has been loaded in Arena 7.29 on a Mac and its controls
+  listed; its fixes are proven by the offline harness, not watched in Resolume. v0.1.1 on
+  Windows: WINDOWS_PENDING. Nobody has run a slide show, or a show, through it yet, or timed
+  it inside Resolume.
+- **Soft edges, in Arena.** v0.1.0 in Arena darkened the layer below's half-transparent
+  edges twice, which is what v0.1.1 fixes. The fix is checked by the harness, not yet
+  re-measured in Arena, and that this layer (projector B) arrives the same way as the layer
+  below is assumed, not measured.
 - **One lamp**: a 300 W EXR, on High or Low. Other projection lamps (FHS, ELH, EXY) differ by a
   few percent in lag and colour; there's no choice of them.
 - **No still mode.** The gate shows its layer live; a slide isn't a frame held at the change.
@@ -331,9 +365,11 @@ nothing has been timed inside Resolume.
   manual has the Ektagraphic III's autofocus settling on a cold slide within about a second;
   this is a manually focused projector.
 - **A dimmed slide stays a little out of focus** while a dissolve is held part way (above).
-- **The 4K worst case**: 7.9 ms a frame on an M4 Max for the seconds after both slides change
-  at Pop 1 mm, and the two float blur buffers hold about 265 MB of GPU memory at 4K between
-  them (arithmetic, not measured).
+- **The 4K worst case**: 5.9 ms a frame on an M4 Max for the seconds after both slides change
+  at Pop 1 mm, and the three float buffers the blur uses hold about 398 MB of GPU memory at
+  4K between them (arithmetic, not measured).
+- **On a slow renderer the blur is narrowed** (see [Performance](#performance)), so a new
+  slide is less out of focus than the model says until frames get cheaper.
 - **The default Curve is Voltage**, because the sag is the idea. Light is one click away.
 - **Other GPUs.** It has run on one Apple GPU and Apple's software renderer only.
 

@@ -5,9 +5,14 @@ Why the code is the way it is. `CLAUDE.md` is the command reference; the design 
 departs from it. Built 2026-11-17 from the spec in `~/dev/carousel`; public as `stoatworks-labs/carousel` from
 2026-11-18.
 
-Status, 2026-11-18: v0.1.0, released. Loaded in Resolume Arena 7.29.0 on this Mac and in
-Arena 7.27.1 on win-lab (llvmpipe), with the release zip's DLL, over test stills (README, In
-Resolume Arena); the Windows DLL is also built by CI and read back by `tools/wincheck.ps1`.
+Status, 2026-12-05: v0.1.1 (v0.1.0 released 2026-11-18). v0.1.0 was loaded in Resolume
+Arena 7.29.0 on this Mac and in Arena 7.27.1 on win-lab (llvmpipe), with the release zip's
+DLL, over test stills (README, In Resolume Arena); the Windows DLL is also built by CI and
+read back by `tools/wincheck.ps1`. v0.1.1 premultiplied inputs, a constructor that does no
+work, the host's GL state put back, a repeat guard and a blur governor (below, "Resolume's
+habits, fixed in v0.1.1"). In Arena 7.29 on this Mac, v0.1.1 was listed as a blend mode with
+14 controls, and Curve and Mounts took values written over REST; nothing more of v0.1.1 was
+checked in Arena. v0.1.1 on Windows: WINDOWS_PENDING.
 Everything below that says "measured" was measured by `catest` on this Mac (Apple M4 Max,
 macOS 26.4.1), on its GPU and on Apple's software renderer, unless it says Arena.
 
@@ -52,16 +57,21 @@ steady temperature for the fader, the lit slide warmed through.
 **The GPU** (`source/Shaders.cpp`) gets per projector a gain per channel, a radius and the
 normalised half-kernel (CPU-computed weights, at most 48 taps each side), and draws:
 
-- **Transmittance** τ = decode(rgb × a) per texel (premultiplied, composited over black,
-  then decoded), read with `texelFetch` at a position clamped to the input's **used** size:
-  the padding is never read. An input not at the output's size is resampled by a bilinear
-  filter built from four such texels, never the hardware's filter on straight colour.
-- **Blur**, separable: a horizontal pass per blurred projector into an RGBA32F buffer at the
-  output's size (`BlurBuffer`, made the first time a slide is out of focus, kept until
-  `DeInitGL`), the vertical pass in the screen shader. Beyond the frame is the mount: black.
+- **Transmittance** τ = decode(rgb) per texel: the host hands both inputs **premultiplied**,
+  so rgb is already the picture composited over black, and the alpha is never applied again
+  (`asFilm`; from v0.1.1, below). Read with `texelFetch` at a position clamped to the input's
+  **used** size: the padding is never read. An input not at the output's size is resampled
+  by a bilinear filter built from four such texels' decoded film, never the hardware's filter.
+- **Blur**, separable. Per blurred projector, the blur shader draws twice: first the **film**
+  (Radius 0, from the slide: the slide resampled and decoded, once, into an RGBA32F buffer at
+  the output's size, shared by both projectors), then the horizontal pass from that film, one
+  `texelFetch` a tap, into the projector's own RGBA32F buffer; the vertical pass is in the
+  screen shader. All three `BlurBuffer`s are made the first time a slide is out of focus and
+  kept until `DeInitGL`. Beyond the frame is the mount: black. Taps each side are capped by the
+  governor (below), at most 48.
 - **The screen**: encode(clamp(g_A τ_A + g_B τ_B, 0, 1)), **alpha 1**. With one gain exactly
   1, the other exactly 0, no blur and the input at the output's size, an exact branch outputs
-  that texel's rgb × a: a branch and a fetch.
+  that texel's rgb as handed: a branch and a fetch.
 
 ## Decisions taken without asking (the brief says decide and write it down)
 
@@ -82,8 +92,8 @@ normalised half-kernel (CPU-computed weights, at most 48 taps each side), and dr
   (Rollei Twin MSC 300P's default; US 3,282,155's slow dissolve), Curve Voltage (the sag and
   the amber middle are the idea), Lamp High, Mounts Card, Opacity 1.
 - **`--unchanged`'s float target is compared to the rasteriser's own unorm8 decode.** The
-  plugin's exact branch multiplies its fetch by its alpha and nothing else; the fetch's
-  conversion of a byte to a float is the rasteriser's. GL asks for c/255; Apple's GPU returns
+  plugin's exact branch outputs its fetch's rgb and nothing else; the fetch's conversion of
+  a byte to a float is the rasteriser's. GL asks for c/255; Apple's GPU returns
   it correctly rounded (0 of 256 values differ), Apple's software renderer does not (**126 of
   256 values 1 ULP off**). `unormDecode()` probes the table with a pass-through shader and the
   check is bitwise against it. The 8-bit target is bitwise against c/255 on both.
@@ -96,11 +106,23 @@ normalised half-kernel (CPU-computed weights, at most 48 taps each side), and dr
   Every `--pop` and `--resize` drift frame now also requires every middle-row pixel more than
   R + 1 from the edge to be g·τ to the output's bound: a kernel that has lost mass moves them
   all. New negative control `kFaultKernelMass` (the outermost taps zeroed after normalising).
-- **Inputs are taken as straight alpha** (penumbra's convention); Dest's real form in Arena
-  is not measured. See open questions.
-- **Index 0 is Linear Light, on.** Arena hides a mixer's first parameter (measured on genlock,
-  wipe, relay, lenticular and pepper), so it is a control whose default is right for ever:
-  two projectors' light adds in linear light.
+- **Inputs are taken as premultiplied** (from v0.1.1). v0.1.0 took them as straight
+  (penumbra's convention) and multiplied by alpha in the shader. Arena hands Dest
+  premultiplied: measured 2026-11-18 in Arena 7.29.0 on this Mac, a Dest half white at alpha
+  128 came out in the composition snapshot at 35, 31, 25 (fader 0.3) and 15, 10, 4 (fader
+  0.5), exactly `catest`'s render of a premultiplied Dest through v0.1.0 (straight: 75, 68, 57
+  and 38, 30, 17); Arena 7.27.1 on win-lab gave the same to the code value. So v0.1.0 squared
+  the alpha on every soft edge. Src is taken the same way: Resolume's convention for both of
+  a mixer's inputs, not measured on Src. v0.1.1's alpha has not been re-measured in Arena.
+  `kFaultStraightAlpha` (the old bit, 8192) reproduces v0.1.0.
+- **Index 0 is Linear Light, on.** Arena hides a mixer's first parameter by design (fact 10
+  of the fleet's host facts; measured on genlock, wipe, relay, lenticular and pepper, and on
+  this plugin in v0.1.0), so it is a control whose default is right for ever: two projectors'
+  light adds in linear light. Arena finds the dissolve fader by name, the parameter called
+  `Opacity`, not by index. Unchanged in v0.1.1.
+- **No Arena presets** (v0.1.1, when the fleet added them): the preset kit
+  (`stoatworks-backend/resolume-presets`) mounts effects and sources, and this is a mixer.
+  There is no `presets/` folder and verify has no "Arena presets" step.
 - **The lamp's comparisons with the sources are printed, not asserted** (the spec's
   decision): the sources disagree with each other by more than the model disagrees with any
   of them. `--lamp` prints heat 700 K → 90% in 0.4163 s and cool to 10% in 0.1684 s beside
@@ -164,6 +186,53 @@ normalised half-kernel (CPU-computed weights, at most 48 taps each side), and dr
   lines are skipped now; verify feeds seven malformed lines, each exit 2, and a sheet of
   comments and blank lines, exit 0. The old binary took four of the seven.
 
+## Resolume's habits, fixed in v0.1.1
+
+Each was a real defect in v0.1.0, and each has a check that fails on v0.1.0's code.
+
+- **Straight alpha on premultiplied inputs** (Decisions, above). `--alpha` now feeds
+  premultiplied slides (`slideCard` premultiplies, rgb ≤ a, the transparent window 0) and
+  requires the same rgb made opaque to render the same bytes; `--unchanged` requires the
+  exact branch to give the premultiplied rgb as handed. `kFaultStraightAlpha` fails both.
+- **A slow constructor.** Arena deletes the SDK's prototype mid-instantiateGL behind a slow
+  constructor, and the first one in a process counts (fact 5 of the fleet's host facts).
+  v0.1.0's first constructor took 10.2 ms: the 4097-point Light table, the lamp's wire and
+  `diag::init()`'s folder. **The constructor now does nothing slow**: `Model::Prepare()` (the
+  wire, the full-voltage temperatures and, once a process, the light table; idempotent) runs
+  from InitGL, with `Model::Start()` calling it as a backstop; the log folder is made in
+  InitGL; `SetHostInfo`'s line is held in `hostLine` until then. `--construct` must time the
+  process's FIRST `Carousel`: under 1 ms (0.007 ms measured), no log folder made, no thread
+  started; the first InitGL (12.3 ms, the table included) makes the folder through a path
+  with a quote and a space.
+- **The host's GL state.** v0.1.0's InitGL left the host's vertex array and array buffer at
+  0, and every frame left it with no program, units 0-3 unbound and its read framebuffer
+  moved. `GLState.h` now saves and restores the program, textures on units 0-3, draw and
+  read framebuffers, renderbuffer, pack and unpack alignment and row length, and the blend
+  equation, around ProcessOpenGL, and InitGL and DeInitGL are guarded too. `--glstate`
+  dirties all of it (blend MAX, a scissor, bindings everywhere), runs InitGL, 90 blurred
+  frames and DeInitGL, compares the state and requires 0 bytes of difference from a clean
+  host's frames; `kFaultLeaveBound` fails it.
+- **Repeat draws.** Resolume draws each instant two or more times (preview, output,
+  thumbnails) at the same host time. While the clock's unit vote was open the plugin ran on
+  the wall clock, which moves between draws, so repeats advanced the lamps and preview and
+  output differed (1,382,400 bytes at 640×360). **The repeat guard** (`Clock`,
+  `kRepeatSeconds` 0.0005, at most 8 in a row; more is a stopped host clock and every draw
+  counts again) moves neither the host reading nor the wall reading on a repeat. `--repeats`
+  draws 150 instants three times each, the wall moving 4 ms a draw, with the unit declared
+  and voted: 0 bytes differ, and three draws against one differ in 0.
+- **The blur on a slow renderer** (Render cost, "The governor").
+
+**Harness for these:** `catest --construct`, `--glstate`, `--repeats`, `--governor`, all in
+verify's GL checks and on the software renderer; `--repeat N` makes `--out` and `--pipe` draw
+every frame N times at one host time (the last kept), and verify's pipe step requires
+`--repeat 3` to equal one draw byte for byte through a change, a dissolve and a Take;
+`CATEST_GOVERNOR_1080=1` runs `--governor`'s 1080p case on the software renderer.
+`SetGovernorForTest(bool)` and `SetBlurBudgetForTest(ns)` are the plugin's hooks, with
+`TapCapForTest()` and `LastBlurNsForTest()` to read it back. **MixRig turns the governor
+off** (`governor = false`) for every check and render but `--governor`'s own (and
+`--glstate`'s, at a budget it never reaches), so no picture depends on how fast the machine
+is.
+
 ## Verified, and assumed
 
 Verified on this Mac's GPU and on Apple's software renderer, at 640×360 and 320×180, by
@@ -172,7 +241,10 @@ harness's own ODE; the colour temperature from the picture; the sag, the warm mi
 Light curve's flat sum and the ramp's length; the cut's frame bitwise and its lag; the
 shutter's cycle and dark gap; the blur's spread, the kernel's mass and τ from the picture;
 alpha through resampling and blur; linear and gamma sums; resize, frame rate and clock
-origin; the guards, the padding and the host's GL state; the About block and names.
+origin; the guards, the padding and the host's GL state; the About block and names. From
+v0.1.1 also: the first constructor's time and that it touches no disk; the host's whole GL
+state through InitGL, every frame and DeInitGL; repeat draws of one instant; the governor's
+cut and recovery.
 
 Assumed, and said so in the README:
 
@@ -183,9 +255,10 @@ Assumed, and said so in the README:
 - **The chosen numbers**: shutter 0.04 / 0.5 / 0.06 s, τ = 3 s, preheat 700 K. No source
   gives them.
 - **The pop is uniform across the frame**; no bow profile, no snap-through, no autofocus.
-- **Inputs are straight alpha.**
+- **Src arrives premultiplied**, as Dest was measured to (above).
 - **Arena's behaviour** with mixers (index 0 hidden, `Opacity` on the fader, Dest and Src)
-  is measured on genlock, wipe, relay, lenticular and pepper, not on this plugin.
+  is measured on genlock, wipe, relay, lenticular and pepper, and on this plugin's v0.1.0
+  over test stills (README, In Resolume Arena).
 - **A backwards host clock** gives dt = 0 (`Clock::Tick` returns at least 0): read in the
   code, never exercised by a check.
 
@@ -209,8 +282,8 @@ error.
 | an edge's spread (`spreadBound`) | 3 × the variance's bound over 2σ | each line-spread difference off by twice the per-pixel bound over the step; only the 2R + 3 around the edge are not exactly 0; carried through the moments, plus the weights' rounding (2(2R + 1) ULP of the variance); plus 3 × the measured method error of σ |
 | τ from the picture | τ²·Σ\|tᵢ − t̄\|eᵢ / Σ(tᵢ − t̄)² | least squares on ln σ; each point's spread bound carried through σ(spread) and the log, then into the slope by linear propagation |
 | the plateaus of a blurred edge | 3 × (outputBound + encode′·τ·modelBound) | the same output bound, per pixel |
-| a resampled pixel (`--mixer`) | 3 × (outputBound + encode′·(2·(hi − lo)·δq + 3·2⁻²⁴·hi·2.4)) | the four texels' spread times the position's error per axis, and the harness's double against the GPU's float rgb × a |
-| bitwise claims | 0 | a branch and a fetch, or the same uniforms twice: `--unchanged`, the cut's frame, `--alpha`'s painted-under-transparent renders, `--mixer`'s padding, `--resize`'s equal frames |
+| a resampled pixel (`--mixer`) | 3 × (outputBound + encode′·(2·(hi − lo)·δq + 3·2⁻²⁴·hi·2.4)) | the four texels' spread times the position's error per axis, and the harness's double against the GPU's float rgb |
+| bitwise claims | 0 | a branch and a fetch, or the same uniforms twice: `--unchanged`, the cut's frame, `--alpha`'s made-opaque renders, `--mixer`'s padding, `--resize`'s equal frames, `--repeats` and the pipe's `--repeat 3`, `--glstate`'s dirtied host against a clean one, `--governor`'s restored kernel |
 
 **The Light table.** The plugin inverts the steady light curve by linear interpolation in a
 4097-point table; the harness's RK4 reference uses the same table and its Dormand–Prince
@@ -221,8 +294,10 @@ error. At the Light midpoint the two lamps' steady light sums to 1.0000002 of on
 ## Would this hold on another rasteriser, at another raster?
 
 Every picture check runs at 640×360 and 320×180 on this Mac's GPU and, in verify, again on
-Apple's software renderer (all fourteen GL checks; the software pass takes most of verify's
-time).
+Apple's software renderer (all eighteen GL checks, fourteen before v0.1.1; the software pass
+takes most of verify's time). `--governor` also runs at 1920×1080 on the GPU, and on the
+software renderer only with `CATEST_GOVERNOR_1080=1` (its full-kernel frames there are
+seconds each).
 
 - **Nothing spectral, thermal or temporal is on the GPU.** Gains, σ, radii and weights are
   computed on the CPU in double and uploaded as floats (1 ULP each, inside `readBound`). The
@@ -234,8 +309,8 @@ time).
   ULPs of the coordinate (δq), and the tolerance carries it.
 - **The blur's float error scales with R**, which scales with the raster: `outputBound` takes
   R, so a bigger raster's longer kernels get proportionally looser bounds automatically.
-- **Bitwise claims rest on a branch and a fetch**, on identical uniforms, or on
-  0 × anything = 0 for a transparent texel (8-bit inputs cannot be NaN or infinite). The one
+- **Bitwise claims rest on a branch and a fetch**, on identical uniforms, or on the alpha
+  never being read for colour (`--alpha`'s made-opaque renders). The one
   place a rasteriser legitimately differs, unorm8 → float, is probed rather than assumed
   (`unormDecode`).
 - **Widths refuse to pass on nothing**: each fit requires a minimum count of measured frames
@@ -250,14 +325,16 @@ time).
 ## The negative controls and mutants
 
 `SetFaultForTest` builds the wrong answer into the real plugin: 19 faults (`Model.h`'s
-`Fault`), run against the checks they should fail in 22 pairings, plus `--mutation`'s
+`Fault`), run against the checks they should fail in 24 pairings, plus `--mutation`'s
 mutated shader. Each is caught at both rasters (counts are assertions failed at 640×360):
 
 | check | the wrong answer | failed |
 | --- | --- | --- |
 | mixer | a texture left bound | 1 |
 | mixer | B read at A's size | 3 |
+| glstate | a texture left bound | 1 |
 | unchanged | raw Planck sRGB, not white-balanced | 8 |
+| unchanged | inputs taken as straight, alpha applied again (v0.1.0) | 4 |
 | lamp | resistance fixed at its hot value (no inrush) | 1 |
 | lamp | radiation linear in T, not T⁴ | 1 |
 | lamp, cut | the filament at its steady T instantly | 1, 6 |
@@ -270,28 +347,35 @@ mutated shader. Each is caught at both rasters (counts are assertions failed at 
 | pop | the slide's heat kept across a change | 4 |
 | pop | the drift's time constant 1 s | 4 |
 | pop | the Gaussian's outermost taps zeroed | 4 |
-| alpha | resampling and blur on straight colour | 5 |
+| alpha | inputs taken as straight, alpha applied again (v0.1.0) | 7 |
 | linear | Linear Light's sum on code values | 1 |
 | resize | a resize restarts the projectors at rest | 2 |
 | rates | the lamps stepped 1/60 s per frame, whatever the frame | 3 |
 | clock | the host's readings held in floats | 6 |
 | mutation | one character of the screen shader through the shader hook | 1 |
 
-`tools/mutate.sh`: **35** one-character mutants, each in a temporary tree, arm64, under a
+`tools/mutate.sh`: **37** one-character mutants, each in a temporary tree, arm64, under a
 300 s perl alarm (a timeout counts as caught), each run against the one check that should
-catch it. 17 are GLSL: decode's gamma 2.5; encode's 1/2.2; alpha added not multiplied; one
-texel of padding readable; the fetch path for the other size; the resample a tenth of a pixel
-off; the horizontal kernel's last tap dropped; B's and A's vertical blur read from the wrong
-column; Linear Light's encode inverted; B's exact path showing A's slide; A's exact path
-inverted; B read at A's size; A's blur and sharp swapped; B weighted by A's gain; decode
-inverted on Linear; premultiplied twice. 18 are C++: the slide's heat running away; the
-shutter never closing; a warm slide from the tray; the dissolve twice as fast as Time; A's
-drive rising with B's; the blur in output widths, not pixels; Time 0 no longer cutting;
-radiation from the room added; power rising with resistance; Shomate's last term inverted;
-blue white-balanced against green; Planck's λ⁵ broken; a millisecond host read as 2 ms; the
-unit divided; Time's mapping unsquared; the Gaussian unnormalised; the Gaussian narrower than
-σ; B's exact path never taken. The first full run caught 33 of 35; both survivors were holes
-in the checks (above), fixed by strengthening `--pop`.
+catch it. 17 are GLSL: decode's gamma 2.5; encode's 1/2.2; the premultiplied inputs' alpha
+applied again (`asFilm`); one texel of padding readable; the fetch path for the other size;
+the resample a tenth of a pixel off; the horizontal kernel's last tap dropped; B's and A's
+vertical blur read from the wrong column; Linear Light's encode inverted; B's exact path
+showing A's slide; A's exact path inverted; B read at A's size; A's blur and sharp swapped; B
+weighted by A's gain; decode inverted on Linear; B's exact path transparent. 20 are C++: the
+slide's heat running away; the shutter never closing; a warm slide from the tray; the
+dissolve twice as fast as Time; A's drive rising with B's; the blur in output widths, not
+pixels; Time 0 no longer cutting; radiation from the room added; power rising with
+resistance; Shomate's last term inverted; blue white-balanced against green; Planck's λ⁵
+broken; a millisecond host read as 2 ms; the unit divided; a repeat draw stepping the lamps a
+second (`--repeats`); every real frame taken for a repeat (`--lamp`); Time's mapping
+unsquared; the Gaussian unnormalised; the Gaussian narrower than σ; B's exact path never
+taken. v0.1.1 replaced two GLSL mutants whose lines went with the straight-alpha code (alpha
+added not multiplied; premultiplied twice). The first full run (v0.1.0) caught 33 of 35;
+both survivors were holes in the checks (above), fixed by strengthening `--pop`. All 37
+caught for v0.1.1.
+
+**Trap: mutate.sh restores each file from the live tree** before each mutant, so don't swap
+or edit sources under it while it runs: the next mutant's tree takes what you left.
 
 ## The sweep's honest list
 
@@ -314,9 +398,15 @@ verify requires exactly those six in `--bare`, so a default that moves shows up.
 `/Applications/Resolume Arena/media/Shop74` (15 clips, DXV, 1280×720; the AV set's are
 audio-reactive abstracts and were left out). `--pop` is above. `--alpha`: the two clips with
 transparency, BattleWeapon_Tank_09 (561,770 transparent and 7,614 partly transparent pixels
-of 921,600) and Ethnik2 (468,985 and 4,217), as projector B at 1280×720 resampled to
-1920×1080 and blurred (Pop 1, Lamp Low, frame 11 after a change): white painted under every
-transparent pixel renders the **same bytes**; 200 opaque pixels painted white do show.
+of 921,600) and Ethnik2 (468,985 and 4,217), premultiplied as Resolume hands them, as
+projector B at 1280×720 resampled to 1920×1080 and blurred (Pop 1, Lamp Low, frame 11 after a
+change): the same rgb made opaque renders the **same bytes** (the alpha is never applied
+again); 200 opaque pixels painted white do show.
+
+**Trap: ffmpeg decodes straight alpha.** `frame_of()` premultiplies (rgb × a / 255, rounded)
+before anything reaches `catest`. Any script that measures clips through the plugin must do
+the same: without it, v0.1.1 reads a clip's transparent pixels as whatever colour ffmpeg left
+under them, and the `--pop` median moved to 0.50 mm. An opaque clip is unchanged by it.
 
 ## Render cost
 
@@ -324,15 +414,32 @@ transparent pixel renders the **same bytes**; 200 opaque pixels painted white do
 warm-up, both inputs at the output's size, 8-bit. **One lit** is one projector at rated, in
 focus (the exact branch); **both lit** the Light midpoint, glass (two fetches, decoded,
 added); **both blurred** both lit and both slides just changed at Pop 1 mm, the worst case.
-Figures are in the README, from verify's run. 4K both blurred is the one that costs: at Pop
-1 mm a freshly changed 4K slide's σ is up to 9.5 px by the formula, R = 39 taps each side,
-two passes, two projectors: 7.9 ms in the final verify run (47% of a 60 fps frame), 8.1 ms
-in the one before. Not looked into further: a cheaper blur (a downsampled pass, or a
-box-cascade) is an open question.
+Figures are in the README, from verify's run. The bench's rig has the governor off (MixRig's
+default), so it is the full kernel. 4K both blurred is the one that costs: at Pop 1 mm a
+freshly changed 4K slide's σ is up to 9.5 px by the formula, R = 39 taps each side, two
+passes, two projectors. v0.1.0: 7.9 ms (47% of a 60 fps frame), 8.1 ms in the run before.
+v0.1.1, decoding the slide once into the film and blurring from it (each tap one fetch, not
+three `pow()`s): 5.87 ms in the version-bumped verify run (35%), 5.69 ms in the one before.
+Still open: a downsampled pass or a box cascade would cut it further.
 
-**Blur memory**, by arithmetic, not measured: each projector's buffer is RGBA32F at the
-output's size, 16 bytes a pixel: 14.7 MB at 720p, 33.2 MB at 1080p, 132.7 MB at 4K, two of
-them once both slides have been out of focus. Made on first use, kept until `DeInitGL`.
+**Blur memory**, by arithmetic, not measured: each buffer is RGBA32F at the output's size,
+16 bytes a pixel: 14.7 MB at 720p, 33.2 MB at 1080p, 132.7 MB at 4K. v0.1.1 has three once
+both slides have been out of focus (two projectors' horizontal passes and the shared film):
+about 398 MB at 4K at peak, against v0.1.0's two, about 265 MB. Made on first use, kept until
+`DeInitGL`.
+
+**The governor** (v0.1.1, `Carousel.h`). A blurred frame costs 2R + 1 fetches a pixel a pass
+a projector; on a software renderer that is seconds a frame at 1080p, which stalls the host's
+GL thread and, in Arena, its REST API. Each blurred frame's GPU time is measured with a
+`GL_TIME_ELAPSED` query (four in a ring), read back only once `GL_QUERY_RESULT_AVAILABLE`
+says so, never waited on, and skipped when the host has its own `GL_TIME_ELAPSED` query open
+(only one may be active). Over the budget (12 ms, three quarters of a 60 fps frame) the taps
+each side are halved, down to 2, renormalised, so a narrower blur; under a quarter of it
+(3 ms) they are doubled back. Cuts are logged, at most 20 an instance. A GPU that draws the
+full blur within the budget never sees a cut. On Apple's software renderer at 640×360, four
+blurred frames went from 2.25 s (v0.1.0) to 0.18 s; at 1080p the full kernel takes 5.8 s a
+frame and the governor holds it to 1.22 s. Compiled out of the wasm (`#if !defined(
+__EMSCRIPTEN__ )`): the page always draws the full blur.
 
 ## The browser demo (2026-11-18)
 
@@ -368,9 +475,10 @@ route: the zone is at Cloudflare's 100 custom domains, so `carousel-demo` needs 
   own…" also sets the composition to the picture's size); Slide B is a second
   `SourceRenderer` with its own file button, kept at its own size so the plugin resamples it.
   Inputs are unpadded (Width = HardwareWidth): the `--mixer` padding path is never exercised.
-  The kit's clips are premultiplied and the plugin takes straight alpha: every clip offered is
-  opaque (the kit's `alpha` clip is left off), and a picture of your own with transparency
-  comes out darker at its soft edges (rgb × a²). The page says all of it.
+  The kit's clips are premultiplied, and from v0.1.1 so is what the plugin expects, so a
+  picture of your own with transparency comes out as in Arena (v0.1.0 took straight alpha and
+  darkened its soft edges, rgb × a²). Every clip offered is still opaque (the kit's `alpha`
+  clip is left off). The page says so.
 - **The tray ("Next slide on Change") is the page's.** A Change press arms it when the
   plugin's last instant says that projector isn't cycling (a press the plugin will ignore arms
   nothing); it moves that projector's picture to the next on the page's list on the first
@@ -382,10 +490,12 @@ route: the zone is at Cloudflare's 100 custom domains, so `carousel-demo` needs 
   seconds within four frames (the line under the picture says which). Pause gives dt 0: the
   projectors freeze, and a press waits for Play. Restart is a backward jump, which the clock
   turns into dt 0: the projectors carry on, they are not reset.
-- **Trap: the log opens in the constructor** (`diag::init()` in `Carousel()`), and the page
-  constructs an instance to read the declarations, so `ca_prepare_log()` (which sets
-  `CAROUSEL_LOG_DIR` in the page's memory file system) has to run before that. Run later, the
-  log quietly lands at `/home/web_user/.local/state/carousel/logs`.
+- **Trap: `ca_prepare_log()` must run before the log opens.** It sets `CAROUSEL_LOG_DIR` in
+  the page's memory file system; run later, the log quietly lands at
+  `/home/web_user/.local/state/carousel/logs`. Until v0.1.1 the log opened in the
+  constructor; from v0.1.1 it opens in the first InitGL (`diag::init()`), so the page's call
+  before constructing is now earlier than it needs to be, which is harmless. The comments in
+  `demo/plugin.js` and `demo/wasm/glue.cpp` still say "with the first instance".
 - **Not reproducible to the byte**: Diag.cpp's first line carries `__DATE__ __TIME__`, so each
   build-wasm.sh run writes a different .wasm. The manifest records whichever was built.
 - **Flash safety, the page's side.** Carousel doesn't flash on its own: a Change on the lit
@@ -413,9 +523,11 @@ route: the zone is at Cloudflare's 100 custom domains, so `carousel-demo` needs 
   change on the lit projector and an ignored second press, a Light dissolve, a cut at Time 0,
   Lamp Low, Linear Light off, a change on the dark projector, the fader at Time 0) came out
   **identical to the byte**, every frame (M4 Max, Chrome's WebGL2 on Metal against GL 4.1,
-  18 November 2026). Negative controls caught: Change A a frame late (worst 113 levels), Time
-  one slider step off (worst 3 levels, 3.3% of pixels identical). Other browsers, GPUs and
-  compositions were not compared.
+  18 November 2026, v0.1.0's build). Negative controls caught: Change A a frame late (worst
+  113 levels), Time one slider step off (worst 3 levels, 3.3% of pixels identical). Other
+  browsers, GPUs and compositions were not compared. **Not run for v0.1.1**: `shaders.js` was
+  regenerated and the wasm rebuilt, and `check_shaders.py` passes, but the crosscheck (Chrome
+  and a GPU) was not run.
 - **Rebuild after any change under `source/`**, the generated `StoatworksAbout*.h` and
   `Cmf.h` included: `demo/tools/build-wasm.sh`, then commit both outputs and
   `demo/wasm/inputs.sha256`; verify's "browser demo" step fails until you do.
@@ -426,15 +538,10 @@ route: the zone is at Cloudflare's 100 custom domains, so `carousel-demo` needs 
   (what a slide is) would need a frame store per projector and a decision about when it
   latches.
 - **Lamp types.** Only the EXR; FHS, ELH and EXY differ in a few percent of lag and colour.
-- **Dest is premultiplied in Arena** (measured 2026-11-18, Arena 7.29.0 on this Mac): a
-  Dest half white at alpha 128, in Alpha at full opacity over nothing, came out in Arena's
-  composition snapshot at 35, 31, 25 (fader 0.3) and 15, 10, 4 (fader 0.5), exactly
-  `catest`'s render of a premultiplied Dest (straight: 75, 68, 57 and 38, 30, 17); the
-  opaque half matched to the code value too. So τ = decode(rgb × a) squares the alpha on
-  Dest's soft edges. Released as built; the fix (take Dest as premultiplied, τ = decode(rgb))
-  is a change to `--alpha` and `--unchanged` as well, and whether Src arrives premultiplied
-  is not measured. Arena 7.27.1 on win-lab (llvmpipe) gave the same snapshot to the code
-  value at both faders, so Windows Arena hands Dest premultiplied too.
+- **Alpha in Arena, again.** Resolved in v0.1.1 (Decisions: inputs taken as premultiplied).
+  Still open: re-measuring v0.1.1's soft edges in Arena's composition snapshot (a Dest half
+  white at alpha 128 should now read as `catest`'s 75, 68, 57 at fader 0.3), and whether Src
+  arrives premultiplied.
 - **The default Curve.** Voltage, for the sag and the amber middle; Light is the
   period-correct shaped unit. Allan's call.
 - **The chosen shutter, τ and preheat** (0.04 / 0.5 / 0.06 s, 3 s, 700 K): no source.
@@ -446,12 +553,12 @@ route: the zone is at Cloudflare's 100 custom domains, so `carousel-demo` needs 
   Pop·0.288/(4·2.8·36)·W, 0.75 px at 1080p at the default Pop, for as long as the dissolve is
   held there (more at the Voltage midpoint, where the lamps are cooler). Consistent with a lens
   focused on a fully warmed slide; an operator would refocus.
-- **NoPremultiply is invisible at the output's size, in focus**: a fetch then a multiply is
-  the same in either order. It shows only through resampling and blur, which is where
-  `--alpha`'s negative fails (5 assertions).
-- **4K both blurred** at Pop 1 mm costs a large share of a 60 fps frame (README); RGBA16F
-  blur buffers or a lower tap cap would cut it and the memory; not evaluated against the
-  tolerances.
+- **4K both blurred** at Pop 1 mm: 5.8 ms on the M4 Max (35% of a 60 fps frame; v0.1.0
+  8.3 ms in the fix's own A/B), under the governor's 12 ms budget, so the full kernel. Three
+  RGBA32F buffers, about 398 MB at 4K. RGBA16F buffers would halve the memory and a
+  downsampled pass would cut the time; neither evaluated against the tolerances.
+- **The governor's budget** (12 ms, restore under 3 ms) is chosen, not tuned in a host: what
+  Arena itself spends on a frame on a slow machine isn't known.
 - **A real show, and Windows on a GPU.** Arena on Windows has run it only on win-lab's
   llvmpipe, over test stills; no show has run it anywhere.
 

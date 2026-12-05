@@ -293,7 +293,7 @@ EMSCRIPTEN_KEEPALIVE const double* ca_instant( Instance* instance )
 
 /// Give the plugin's log (Diag.cpp) somewhere to go: a directory in the
 /// page's in-memory file system, named through the override Diag.cpp reads.
-/// Call before the first instance, which is when the log opens.
+/// Call before the first InitGL, which is when the log opens.
 EMSCRIPTEN_KEEPALIVE void ca_prepare_log()
 {
 	setenv( "CAROUSEL_LOG_DIR", "/carousel/logs", 1 );
