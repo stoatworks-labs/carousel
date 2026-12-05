@@ -162,7 +162,7 @@ built" section says where the code departs from it.
   never through a slide show or a show.
 - v0.1.1 in Arena: loaded and its controls listed over REST on this Mac only; its
   premultiplied alpha not yet re-measured in Arena's snapshot. v0.1.1 on Windows:
-  WINDOWS_PENDING.
+  loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05): SW Carousel listed as a blend mode; 14 controls listed, starting Opacity, Take, Time, Curve, Opacity hidden; Curve, Mounts take values, over REST.
 - `demo/tools/crosscheck` (Chrome + GPU) not run for v0.1.1.
 - No OpenFX port, no still mode. No Arena presets: the fleet's preset kit mounts effects and
   sources, and this is a mixer.
